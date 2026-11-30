@@ -189,6 +189,12 @@ urlpatterns = [
     ),
 
     re_path(
+        r"^api/proposal/(?P<pk>\d+)/sliver_review/$",
+        proposal_api.SliverReviewView.as_view(),
+        name="sliver-review",
+    ),
+
+    re_path(
         r"^api/proposal/(?P<pk>\d+)/delete_shapefile/$",
         proposal_api.DeleteShapefileView.as_view(),
         name="delete-shapefile",

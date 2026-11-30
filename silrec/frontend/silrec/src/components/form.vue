@@ -169,6 +169,15 @@
                                 </span>
                                 <span v-else>Process Shapefile</span>
                             </button>
+
+                            <button
+                                v-if="showSliverReviewIcon"
+                                class="btn btn-outline-info view-review-btn"
+                                @click="openSliverReviewReadOnly"
+                                title="View sliver merge review (read-only)"
+                            >
+                                <i class="bi bi-eye"></i>
+                            </button>
                         </div>
                     </div>
 
@@ -289,7 +298,10 @@
         </FormSection>
 
         <!-- Sliver Merge Review overlay (two-stage shapefile processing) -->
-        <div v-if="showSliverReview" class="sliver-review-overlay">
+        <div
+            v-if="showSliverReview || showSliverReviewReadOnly"
+            class="sliver-review-overlay"
+        >
             <div
                 class="sliver-review-overlay-backdrop"
                 @click="onSliverBackdropClick"
@@ -297,7 +309,7 @@
             <div class="sliver-review-overlay-content">
                 <SliverMergeReview
                     ref="sliverReview"
-                    v-if="sliverReviewData"
+                    v-if="showSliverReview && sliverReviewData"
                     :prompted="sliverReviewData.prompted"
                     :auto-mergeable="sliverReviewData.auto_mergeable"
                     :auto-merge-count="sliverReviewData.auto_merge_slivers"
@@ -306,6 +318,18 @@
                     @complete="onSliverDecisionComplete"
                     @cancel="cancelSliverReview"
                     @save="onSliverSave"
+                />
+                <SliverMergeReview
+                    ref="sliverReviewReadOnly"
+                    v-else-if="
+                        showSliverReviewReadOnly && sliverReviewReadOnlyData
+                    "
+                    :prompted="sliverReviewReadOnlyData.prompted"
+                    :auto-mergeable="sliverReviewReadOnlyData.auto_mergeable"
+                    :contexts="sliverReviewReadOnlyData.contexts"
+                    :processed-iters="sliverReviewReadOnlyData.processed_iters"
+                    :read-only="true"
+                    @cancel="cancelSliverReviewReadOnly"
                 />
             </div>
         </div>
@@ -468,6 +492,10 @@ export default {
             showSliverReview: false,
             sliverReviewData: null,
             pendingThreshold: null,
+
+            // Read-only post-processing sliver review
+            showSliverReviewReadOnly: false,
+            sliverReviewReadOnlyData: null,
 
             // Temporary filename for immediate feedback (until proposal updates)
             selectedFileName: '',
@@ -769,6 +797,11 @@ export default {
         },
         processBtnDisabled: function () {
             return !this.processBtnEnabled || this.processingShapefile;
+        },
+        showSliverReviewIcon: function () {
+            // Show the read-only review icon once processing has completed
+            // (the Process Shapefile button is no longer enabled).
+            return !this.processBtnEnabled && this.hasShapefile;
         },
         processBtnClass: function () {
             return this.processBtnEnabled ? 'btn-success' : 'btn-secondary';
@@ -1569,6 +1602,7 @@ export default {
                     threshold: threshold,
                     user_id: this.currentUserId,
                     proposal_id: this.proposalId,
+                    store_snapshot: true,
                 }),
             });
             const data = await response.json();
@@ -1645,8 +1679,10 @@ export default {
         },
 
         onSliverBackdropClick: function () {
-            // Route backdrop clicks through the component's save-checked close.
-            if (
+            // Route backdrop clicks through the correct close handler.
+            if (this.showSliverReviewReadOnly) {
+                this.cancelSliverReviewReadOnly();
+            } else if (
                 this.$refs.sliverReview &&
                 this.$refs.sliverReview.requestClose
             ) {
@@ -1654,6 +1690,59 @@ export default {
             } else {
                 this.cancelSliverReview();
             }
+        },
+
+        openSliverReviewReadOnly: async function () {
+            Swal.fire({
+                title: 'Loading Review',
+                html: 'Loading sliver merge review...',
+                allowOutsideClick: false,
+                showConfirmButton: false,
+                didOpen: () => {
+                    Swal.showLoading();
+                },
+            });
+            try {
+                const url = helpers.add_endpoint_join(
+                    this.api_endpoints.proposal,
+                    this.proposalId + '/sliver_review/'
+                );
+                const csrfToken = helpers.getCookie('csrftoken');
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': csrfToken,
+                    },
+                    body: JSON.stringify({
+                        user_id: this.currentUserId,
+                        proposal_id: this.proposalId,
+                    }),
+                });
+                const data = await response.json();
+                Swal.close();
+                if (!response.ok || !data.success) {
+                    throw new Error(
+                        data.error || data.message || 'Failed to load review'
+                    );
+                }
+                this.sliverReviewReadOnlyData = data;
+                this.showSliverReviewReadOnly = true;
+            } catch (error) {
+                console.error('Error loading sliver review:', error);
+                Swal.close();
+                await Swal.fire({
+                    icon: 'error',
+                    title: 'Load Failed',
+                    text: error.message || 'Failed to load sliver review',
+                    confirmButtonColor: '#dc3545',
+                });
+            }
+        },
+
+        cancelSliverReviewReadOnly: function () {
+            this.showSliverReviewReadOnly = false;
+            this.sliverReviewReadOnlyData = null;
         },
 
         doProcessShapefile: async function (threshold, mergeDecisions) {

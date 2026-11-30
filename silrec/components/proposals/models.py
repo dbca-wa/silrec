@@ -295,6 +295,10 @@ class Proposal(RevisionedMixin, DirtyFieldsMixin):
         'Full sliver decision map (sliver key -> neighbour key or "skip"), remembered across runs',
         default=dict, blank=True,
     )
+    sliver_review_snapshot = models.JSONField(
+        'Pre-merge sliver review data (prompted/auto_mergeable/contexts) captured at processing time, for the read-only post-processing view',
+        default=dict, blank=True,
+    )
     migrated = models.BooleanField(default=False)
 
     class Meta:

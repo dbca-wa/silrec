@@ -255,6 +255,8 @@ DEV_STATIC_URL = env('DEV_STATIC_URL')
 if DEV_STATIC and not DEV_STATIC_URL:
     raise ImproperlyConfigured('If running in DEV_STATIC, DEV_STATIC_URL has to be set')
 DATA_UPLOAD_MAX_NUMBER_FIELDS = None
+# Allow large JSON request bodies (e.g. sliver merge decision maps with WKB keys).
+DATA_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024  # 50 MB
 
 # Department details
 LAST_UPDATED = env('LAST_UPDATED', '05/2025')

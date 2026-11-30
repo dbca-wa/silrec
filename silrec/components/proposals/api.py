@@ -3841,6 +3841,7 @@ class ProcessShapefileView(APIView):
             user_id = serializer.validated_data['user_id']
             proposal_id = serializer.validated_data['proposal_id']
             merge_decisions = serializer.validated_data.get('merge_decisions') or {}
+            review_snapshot = serializer.validated_data.get('review_snapshot') or {}
 
             # Verify user matches authenticated user
             if request.user.id != user_id and not request.user.is_superuser:
@@ -3888,7 +3889,7 @@ class ProcessShapefileView(APIView):
             proposal.save()
 
             # Process the shapefile with the given threshold
-            result = self.process_shapefile_with_threshold(proposal, threshold, user_id, merge_decisions)
+            result = self.process_shapefile_with_threshold(proposal, threshold, user_id, merge_decisions, review_snapshot)
 
             if not result['success']:
                 return Response(
@@ -4061,15 +4062,22 @@ class ProcessShapefileView(APIView):
 
         return processing_run, dump_info
 
-    def process_shapefile_with_threshold(self, proposal, threshold, user_id, merge_decisions=None):
+    def process_shapefile_with_threshold(self, proposal, threshold, user_id, merge_decisions=None, review_snapshot=None):
         """
         Process shapefile with sliver removal based on threshold.
         Runs pg_dump before processing to capture a pre-processing snapshot.
 
         merge_decisions: optional dict of sliver key -> neighbour key / 'skip'
         from the identify stage (see sliver_merge.find_and_merge).
+
+        review_snapshot: optional pre-merge review data (prompted/auto_mergeable/
+        contexts) captured at review time, stored for the read-only post-processing view.
         """
         merge_decisions = merge_decisions or {}
+        # Prefer the explicitly-passed snapshot, otherwise fall back to the one
+        # captured at identify time (the process request no longer ships the
+        # large pre-merge geometry).
+        review_snapshot = review_snapshot or (proposal.sliver_review_snapshot or {})
         # Restore the full saved decision map (and remembered 'no-merge' keys),
         # then overlay the new user decisions.
         saved = dict(proposal.sliver_merge_decisions or {})
@@ -4121,12 +4129,14 @@ class ProcessShapefileView(APIView):
 
                 # Persist the full decision map (and derived skip keys) so every
                 # choice — merge target or "do not merge" — is remembered on
-                # subsequent identify/process runs.
+                # subsequent identify/process runs, plus the review snapshot for
+                # the read-only post-processing view.
                 Proposal.objects.filter(pk=proposal.id).update(
                     sliver_merge_decisions=dict(merge_decisions),
                     skipped_sliver_keys=sorted(
                         k for k, v in merge_decisions.items() if v == 'skip'
                     ),
+                    sliver_review_snapshot=dict(review_snapshot),
                 )
 
             except Exception as e:
@@ -4227,6 +4237,20 @@ class IdentifySliversView(APIView):
                 saved_decisions=proposal.sliver_merge_decisions or {},
             )
 
+            # Optionally persist the pre-merge review snapshot so the read-only
+            # post-processing view can reconstruct what the user saw (the
+            # historical polygons change after processing, so identify cannot be
+            # re-run afterwards). Controlled by an explicit flag so the identify
+            # stage stays read-only by default.
+            if request.data.get('store_snapshot'):
+                Proposal.objects.filter(pk=proposal.id).update(
+                    sliver_review_snapshot={
+                        'prompted': review['prompted'],
+                        'auto_mergeable': review['auto_mergeable'],
+                        'contexts': review['contexts'],
+                    }
+                )
+
             return Response({
                 'success': True,
                 'proposal_id': proposal.id,
@@ -4302,6 +4326,88 @@ class SaveSliverDecisionsView(APIView):
                 {'error': f'Error saving sliver decisions: {str(e)}'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+
+class SliverReviewView(APIView):
+    """Read-only post-processing view.
+
+    Returns the stored pre-merge review snapshot (with each sliver's saved
+    decision) plus the post-merge geometry per iteration, for a side-by-side
+    pre/post comparison after processing has completed.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        try:
+            user_id = request.data.get('user_id')
+            proposal_id = request.data.get('proposal_id')
+
+            if user_id is None or proposal_id is None:
+                return Response(
+                    {'error': 'user_id and proposal_id are required'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if request.user.id != user_id and not request.user.is_superuser:
+                return Response(
+                    {'error': 'User ID mismatch'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            try:
+                proposal = Proposal.objects.get(id=proposal_id)
+            except Proposal.DoesNotExist:
+                return Response(
+                    {'error': f'Proposal with ID {proposal_id} not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            snapshot = proposal.sliver_review_snapshot or {}
+            decisions = proposal.sliver_merge_decisions or {}
+
+            # Overlay the final saved decision onto each prompted sliver.
+            prompted = snapshot.get('prompted', []) or []
+            for c in prompted:
+                key = (c.get('sliver') or {}).get('key')
+                c['saved_decision'] = decisions.get(key) if key else None
+
+            return Response({
+                'success': True,
+                'proposal_id': proposal.id,
+                'prompted': prompted,
+                'auto_mergeable': snapshot.get('auto_mergeable', []) or [],
+                'contexts': snapshot.get('contexts', {}) or {},
+                'processed_iters': self._extract_processed_iters(proposal),
+            })
+
+        except Exception as e:
+            logger.error(f"Error loading sliver review: {str(e)}", exc_info=True)
+            return Response(
+                {'error': f'Error loading sliver review: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+    def _extract_processed_iters(self, proposal):
+        """Extract per-iteration post-merge polygon geometries (EPSG:4326)."""
+        iters = proposal.geojson_data_processed_iters or {}
+        result = {}
+        for key, value in iters.items():
+            if not str(key).startswith('geometry_'):
+                continue
+            iter_num = str(key).replace('geometry_', '')
+            if not isinstance(value, dict):
+                continue
+            features = value.get('features', []) or []
+            result[iter_num] = [
+                {
+                    'geometry': f.get('geometry'),
+                    'properties': f.get('properties', {}),
+                }
+                for f in features
+                if isinstance(f, dict) and f.get('geometry')
+            ]
+        return result
 
 
 class RevertShapefileProcessingView(APIView):

@@ -128,45 +128,55 @@
 
             <!-- Map + decision -->
             <div class="sliver-map-panel">
-                <div class="map-wrapper">
-                    <div ref="mapEl" class="sliver-map"></div>
-                    <div class="map-controls">
-                        <button
-                            class="map-ctrl-btn"
-                            title="Zoom in"
-                            @click="zoomBy(1)"
-                        >
-                            <i class="bi bi-plus-lg"></i>
-                        </button>
-                        <button
-                            class="map-ctrl-btn"
-                            title="Zoom out"
-                            @click="zoomBy(-1)"
-                        >
-                            <i class="bi bi-dash-lg"></i>
-                        </button>
-                        <button
-                            class="map-ctrl-btn"
-                            title="Zoom to Geometry"
-                            @click="zoomToGeometry"
-                        >
-                            <i class="bi bi-bounding-box-circles"></i>
-                        </button>
-                        <button
-                            class="map-ctrl-btn"
-                            title="Zoom to Sliver"
-                            @click="zoomToSliver"
-                        >
-                            <i class="bi bi-crosshair"></i>
-                        </button>
-                        <button
-                            class="map-ctrl-btn"
-                            :class="{ active: showContext }"
-                            title="Toggle cut-polygon outlines"
-                            @click="toggleContext"
-                        >
-                            <i class="bi bi-bounding-box"></i>
-                        </button>
+                <div class="maps-row" :class="{ 'has-post': showPostMap }">
+                    <div class="map-wrapper">
+                        <div v-if="showPostMap" class="map-label">
+                            Pre-merge
+                        </div>
+                        <div ref="mapEl" class="sliver-map"></div>
+                        <div class="map-controls">
+                            <button
+                                class="map-ctrl-btn"
+                                title="Zoom in"
+                                @click="zoomBy(1)"
+                            >
+                                <i class="bi bi-plus-lg"></i>
+                            </button>
+                            <button
+                                class="map-ctrl-btn"
+                                title="Zoom out"
+                                @click="zoomBy(-1)"
+                            >
+                                <i class="bi bi-dash-lg"></i>
+                            </button>
+                            <button
+                                class="map-ctrl-btn"
+                                title="Zoom to Geometry"
+                                @click="zoomToGeometry"
+                            >
+                                <i class="bi bi-bounding-box-circles"></i>
+                            </button>
+                            <button
+                                class="map-ctrl-btn"
+                                title="Zoom to Sliver"
+                                @click="zoomToSliver"
+                            >
+                                <i class="bi bi-crosshair"></i>
+                            </button>
+                            <button
+                                class="map-ctrl-btn"
+                                :class="{ active: showContext }"
+                                title="Toggle cut-polygon outlines"
+                                @click="toggleContext"
+                            >
+                                <i class="bi bi-bounding-box"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div v-if="showPostMap" class="map-wrapper">
+                        <div class="map-label">Post-merge</div>
+                        <div ref="postMapEl" class="sliver-map"></div>
                     </div>
                 </div>
 
@@ -176,7 +186,12 @@
                             current.obj_code
                         }}
                         — {{ current.sliver.area_ha }} ha).
-                        <template v-if="current.type === 'prompt'">
+                        <template v-if="readOnly">
+                            <span class="badge bg-secondary ms-1"
+                                >Read-only</span
+                            >
+                        </template>
+                        <template v-else-if="current.type === 'prompt'">
                             Merge into which neighbour?
                         </template>
                         <template v-else>
@@ -188,7 +203,22 @@
                         </template>
                     </div>
 
-                    <template v-if="current.type === 'prompt'">
+                    <!-- Read-only decision summary -->
+                    <div v-if="readOnly" class="decision-readonly">
+                        <i
+                            class="bi me-1"
+                            :class="
+                                decisions[current.sliver.key] &&
+                                decisions[current.sliver.key] !== 'skip'
+                                    ? 'bi-check-circle text-success'
+                                    : 'bi-x-circle text-danger'
+                            "
+                        ></i>
+                        <strong>{{ decisionText(current) }}</strong>
+                    </div>
+
+                    <!-- Editable neighbour options -->
+                    <template v-else-if="current.type === 'prompt'">
                         <div
                             v-for="(n, ni) in current.neighbours"
                             :key="n.key"
@@ -268,8 +298,11 @@
             >
                 Next <i class="bi bi-chevron-right"></i>
             </button>
-            <button class="btn btn-success" @click="submit">
+            <button class="btn btn-success" @click="submit" v-if="!readOnly">
                 <i class="bi bi-check-lg"></i> Continue Processing
+            </button>
+            <button class="btn btn-secondary" @click="requestClose" v-else>
+                <i class="bi bi-x-lg"></i> Close
             </button>
         </div>
     </div>
@@ -305,6 +338,8 @@ export default {
         autoMergeCount: { type: Number, default: 0 },
         rememberedSkipped: { type: Number, default: 0 },
         contexts: { type: Object, default: () => ({}) },
+        readOnly: { type: Boolean, default: false },
+        processedIters: { type: Object, default: () => ({}) },
     },
     emits: ['complete', 'cancel', 'save'],
     data() {
@@ -319,6 +354,8 @@ export default {
             showContext: true,
             dirty: false,
             hasChanges: false,
+            postMap: null,
+            postSource: null,
             windowMode: 'normal', // 'normal' | 'maximized' | 'minimized'
         };
     },
@@ -356,6 +393,10 @@ export default {
                     this.hasChanges = true;
                 }
             },
+        },
+        // Show a second (post-merge) map when post-merge geometry is supplied.
+        showPostMap() {
+            return Object.keys(this.processedIters).length > 0;
         },
     },
     watch: {
@@ -505,6 +546,7 @@ export default {
             });
 
             this.zoomToGeometry();
+            this.renderPost();
         },
         zoomBy(delta) {
             if (!this.map) return;
@@ -525,10 +567,13 @@ export default {
             if (!this.map || !this.sliverFeature) return;
             const extent = this.sliverFeature.getGeometry().getExtent();
             if (extent && extent.every((v) => isFinite(v))) {
-                this.map.getView().fit(extent, {
-                    padding: [60, 60, 60, 60],
-                    duration: 250,
-                });
+                const opts = { padding: [60, 60, 60, 60], duration: 250 };
+                this.map.getView().fit(extent, opts);
+                // Keep the post-merge map at the same viewpoint/zoom so the two
+                // areas can be compared side-by-side.
+                if (this.postMap) {
+                    this.postMap.getView().fit(extent, opts);
+                }
             }
         },
         toggleContext() {
@@ -536,6 +581,58 @@ export default {
             if (this.contextLayer) {
                 this.contextLayer.setVisible(this.showContext);
             }
+        },
+        initPostMap() {
+            this.postSource = new VectorSource();
+            const layer = new VectorLayer({
+                source: this.postSource,
+                style: new Style({
+                    fill: new Fill({ color: 'rgba(25, 135, 84, 0.45)' }),
+                    stroke: new Stroke({ color: '#198754', width: 2 }),
+                }),
+            });
+            this.postMap = new Map({
+                target: this.$refs.postMapEl,
+                layers: [layer],
+                controls: [],
+                view: new View({
+                    projection: 'EPSG:3857',
+                    zoom: 1,
+                    center: [0, 0],
+                }),
+            });
+        },
+        renderPost() {
+            if (!this.postMap || !this.postSource || !this.current) return;
+            this.postSource.clear();
+            const gj = new GeoJSON();
+            const iters = this.processedIters[this.current.iteration] || [];
+            iters.forEach((f) => {
+                if (!f.geometry) return;
+                const geom = gj.readGeometry(f.geometry, {
+                    dataProjection: 'EPSG:4326',
+                    featureProjection: 'EPSG:3857',
+                });
+                this.postSource.addFeature(new Feature({ geometry: geom }));
+            });
+            const extent = this.postSource.getExtent();
+            if (extent && extent.every((v) => isFinite(v))) {
+                this.postMap.getView().fit(extent, {
+                    padding: [20, 20, 20, 20],
+                    duration: 200,
+                });
+            }
+        },
+        decisionText(c) {
+            if (c.type === 'auto') {
+                return 'Auto-merged into its longest-boundary neighbour';
+            }
+            const d = this.decisions[c.sliver.key];
+            if (!d || d === 'skip') return 'Do not merge';
+            const idx = (c.neighbours || []).findIndex((n) => n.key === d);
+            return idx >= 0
+                ? `Merged into Neighbour #${idx + 1}`
+                : 'Do not merge';
         },
         async confirmAndSave() {
             // Prompt to save before navigating away from a modified sliver.
@@ -600,6 +697,9 @@ export default {
     },
     mounted() {
         this.initMap();
+        if (this.showPostMap) {
+            this.initPostMap();
+        }
         this.renderCurrent();
     },
 };
@@ -764,6 +864,33 @@ export default {
     flex-direction: column;
     min-width: 0;
 }
+.maps-row {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+.maps-row .map-wrapper {
+    flex: 1;
+    min-width: 0;
+    border-right: 1px solid #dee2e6;
+}
+.maps-row .map-wrapper:last-child {
+    border-right: none;
+}
+.map-label {
+    position: absolute;
+    top: 0.5rem;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 11;
+    background: rgba(44, 62, 80, 0.85);
+    color: #fff;
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 2px 10px;
+    border-radius: 999px;
+    pointer-events: none;
+}
 .map-wrapper {
     position: relative;
     flex: 1;
@@ -816,6 +943,15 @@ export default {
 .decision-prompt {
     font-weight: 600;
     margin-bottom: 0.5rem;
+}
+.decision-readonly {
+    display: flex;
+    align-items: center;
+    padding: 0.5rem 0.75rem;
+    background: #f1f3f5;
+    border: 1px solid #dee2e6;
+    border-radius: 0.3rem;
+    font-size: 0.95rem;
 }
 .decision-option {
     display: flex;

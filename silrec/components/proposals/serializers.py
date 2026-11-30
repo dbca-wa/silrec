@@ -804,6 +804,13 @@ class ShapefileProcessRequestSerializer(serializers.Serializer):
         help_text="Optional map of sliver WKB-hex key -> neighbour WKB-hex key "
                   "(or 'skip' to leave unmerged), from the identify stage.",
     )
+    review_snapshot = serializers.DictField(
+        required=False,
+        default=dict,
+        help_text="Optional pre-merge review snapshot (prompted/auto_mergeable/"
+                  "contexts) captured at review time, stored for the read-only "
+                  "post-processing view.",
+    )
 
     def validate_threshold(self, value):
         if value < 0.1:

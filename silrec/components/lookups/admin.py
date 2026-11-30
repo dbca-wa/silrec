@@ -51,8 +51,9 @@ class  TasksAttLkpAdmin(admin.ModelAdmin):
 
 @admin.register(ObjectiveLkp)
 class ObjectiveLkpAdmin(admin.ModelAdmin):
-    list_display = ["obj_code", "definition", "cut", "forest_type", "fmis_code"]
+    list_display = ["obj_code", "definition", "cut", "forest_type", "fmis_code", "auto_merge"]
     search_fields = ["obj_code", "fmis_code", "cut", "forest_type", "fmis_code"]
+    list_editable = ["auto_merge"]
 
     def get_readonly_fields(self, request, obj=None):
         # If obj exists, we're editing an existing record

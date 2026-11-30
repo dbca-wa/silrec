@@ -287,6 +287,14 @@ class Proposal(RevisionedMixin, DirtyFieldsMixin):
     geojson_data_hist = models.JSONField('History Polygons that intersect Source Polygons', blank=True, null=True)
     geojson_data_processed = models.JSONField('Source Polygon intersected with hist and split (multi) polygon geometry', blank=True, null=True)
     geojson_data_processed_iters = models.JSONField('Source Polygon intersected with hist and split (multi) polygon geometry', blank=True, null=True)
+    skipped_sliver_keys = models.JSONField(
+        'Sliver geometry keys the user chose NOT to merge (remembered across runs)',
+        default=list, blank=True,
+    )
+    sliver_merge_decisions = models.JSONField(
+        'Full sliver decision map (sliver key -> neighbour key or "skip"), remembered across runs',
+        default=dict, blank=True,
+    )
     migrated = models.BooleanField(default=False)
 
     class Meta:

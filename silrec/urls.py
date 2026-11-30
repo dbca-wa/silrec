@@ -177,6 +177,18 @@ urlpatterns = [
     ),
 
     re_path(
+        r"^api/proposal/(?P<pk>\d+)/identify_slivers/$",
+        proposal_api.IdentifySliversView.as_view(),
+        name="identify-slivers",
+    ),
+
+    re_path(
+        r"^api/proposal/(?P<pk>\d+)/save_sliver_decisions/$",
+        proposal_api.SaveSliverDecisionsView.as_view(),
+        name="save-sliver-decisions",
+    ),
+
+    re_path(
         r"^api/proposal/(?P<pk>\d+)/delete_shapefile/$",
         proposal_api.DeleteShapefileView.as_view(),
         name="delete-shapefile",

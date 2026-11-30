@@ -287,12 +287,35 @@
                 @deleted-features="$emit('deleted-features')"
             />
         </FormSection>
+
+        <!-- Sliver Merge Review overlay (two-stage shapefile processing) -->
+        <div v-if="showSliverReview" class="sliver-review-overlay">
+            <div
+                class="sliver-review-overlay-backdrop"
+                @click="onSliverBackdropClick"
+            ></div>
+            <div class="sliver-review-overlay-content">
+                <SliverMergeReview
+                    ref="sliverReview"
+                    v-if="sliverReviewData"
+                    :prompted="sliverReviewData.prompted"
+                    :auto-mergeable="sliverReviewData.auto_mergeable"
+                    :auto-merge-count="sliverReviewData.auto_merge_slivers"
+                    :remembered-skipped="sliverReviewData.remembered_skipped"
+                    :contexts="sliverReviewData.contexts"
+                    @complete="onSliverDecisionComplete"
+                    @cancel="cancelSliverReview"
+                    @save="onSliverSave"
+                />
+            </div>
+        </div>
     </div>
 </template>
 
 <script>
 import FormSection from '@/components/forms/section_toggle.vue';
 import MapComponent from '@/components/common/component_map.vue';
+import SliverMergeReview from '@/components/internal/sliver_merge_review.vue';
 import { v4 as uuid } from 'uuid';
 import Swal from 'sweetalert2';
 import moment from 'moment';
@@ -310,6 +333,7 @@ export default {
     components: {
         FormSection,
         MapComponent,
+        SliverMergeReview,
     },
     props: {
         proposal: {
@@ -439,6 +463,11 @@ export default {
             // Shapefile processing states
             processingShapefile: false,
             processError: null,
+
+            // Sliver merge review (two-stage shapefile processing)
+            showSliverReview: false,
+            sliverReviewData: null,
+            pendingThreshold: null,
 
             // Temporary filename for immediate feedback (until proposal updates)
             selectedFileName: '',
@@ -1481,7 +1510,153 @@ export default {
             });
         },
 
+        // Two-stage entry point: identify slivers first, prompt if needed, then process.
         processShapefile: async function (threshold) {
+            Swal.fire({
+                title: 'Checking for Slivers',
+                html: 'Identifying slivers that may need your review...',
+                allowOutsideClick: false,
+                allowEscapeKey: false,
+                showConfirmButton: false,
+                didOpen: () => {
+                    Swal.showLoading();
+                },
+            });
+
+            this.processingShapefile = true;
+            this.processError = null;
+
+            try {
+                const review = await this.identifySlivers(threshold);
+                Swal.close();
+
+                if (review.prompted && review.prompted.length > 0) {
+                    // Slivers need a user decision — open the map review.
+                    this.pendingThreshold = threshold;
+                    this.sliverReviewData = review;
+                    this.showSliverReview = true;
+                    this.processingShapefile = false;
+                } else {
+                    // No prompts (all objectives auto_merge=True) — process as before.
+                    await this.doProcessShapefile(threshold, {});
+                }
+            } catch (error) {
+                Swal.close();
+                await Swal.fire({
+                    icon: 'error',
+                    title: 'Sliver Identification Failed',
+                    html: `<div style="text-align: center;"><p style="color: #dc3545;">${error.message || 'An error occurred while identifying slivers'}</p></div>`,
+                    confirmButtonColor: '#dc3545',
+                });
+                this.processError = error.message;
+                this.processingShapefile = false;
+            }
+        },
+
+        identifySlivers: async function (threshold) {
+            const url = helpers.add_endpoint_join(
+                this.api_endpoints.proposal,
+                this.proposalId + '/identify_slivers/'
+            );
+            const csrfToken = helpers.getCookie('csrftoken');
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken,
+                },
+                body: JSON.stringify({
+                    threshold: threshold,
+                    user_id: this.currentUserId,
+                    proposal_id: this.proposalId,
+                }),
+            });
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(
+                    data.error || data.message || 'Failed to identify slivers'
+                );
+            }
+            if (!data.success) {
+                throw new Error(
+                    data.error || data.message || 'Sliver identification failed'
+                );
+            }
+            return data;
+        },
+
+        onSliverDecisionComplete: async function (decisions) {
+            this.showSliverReview = false;
+            const threshold = this.pendingThreshold;
+            this.pendingThreshold = null;
+            this.sliverReviewData = null;
+            await this.doProcessShapefile(threshold, decisions || {});
+        },
+
+        cancelSliverReview: function () {
+            this.showSliverReview = false;
+            this.pendingThreshold = null;
+            this.sliverReviewData = null;
+            this.processingShapefile = false;
+        },
+
+        onSliverSave: async function (decisions) {
+            const url = helpers.add_endpoint_join(
+                this.api_endpoints.proposal,
+                this.proposalId + '/save_sliver_decisions/'
+            );
+            const csrfToken = helpers.getCookie('csrftoken');
+            try {
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': csrfToken,
+                    },
+                    body: JSON.stringify({
+                        user_id: this.currentUserId,
+                        proposal_id: this.proposalId,
+                        merge_decisions: decisions || {},
+                    }),
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(
+                        data.error || data.message || 'Failed to save decisions'
+                    );
+                }
+                this.cancelSliverReview();
+                await Swal.fire({
+                    icon: 'success',
+                    title: 'Decisions saved',
+                    text: 'Your sliver selections have been saved.',
+                    timer: 2000,
+                    showConfirmButton: false,
+                });
+            } catch (error) {
+                console.error('Error saving sliver decisions:', error);
+                await Swal.fire({
+                    icon: 'error',
+                    title: 'Save Failed',
+                    text: error.message || 'Failed to save sliver decisions',
+                    confirmButtonColor: '#dc3545',
+                });
+            }
+        },
+
+        onSliverBackdropClick: function () {
+            // Route backdrop clicks through the component's save-checked close.
+            if (
+                this.$refs.sliverReview &&
+                this.$refs.sliverReview.requestClose
+            ) {
+                this.$refs.sliverReview.requestClose();
+            } else {
+                this.cancelSliverReview();
+            }
+        },
+
+        doProcessShapefile: async function (threshold, mergeDecisions) {
             Swal.fire({
                 title: 'Processing Shapefile',
                 html: 'Please wait while the shapefile is being processed...',
@@ -1508,6 +1683,7 @@ export default {
                     threshold: threshold,
                     user_id: this.currentUserId,
                     proposal_id: this.proposalId,
+                    merge_decisions: mergeDecisions || {},
                 };
 
                 const response = await fetch(url, {
@@ -2225,5 +2401,31 @@ export default {
         flex-direction: column;
         width: 100%;
     }
+}
+
+/* Sliver Merge Review overlay */
+.sliver-review-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1050;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.5rem;
+}
+.sliver-review-overlay-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+}
+.sliver-review-overlay-content {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    max-width: 1100px;
+    height: 85vh;
+    background: #fff;
+    border-radius: 0.5rem;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35);
 }
 </style>

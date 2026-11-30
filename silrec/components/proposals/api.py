@@ -3840,6 +3840,7 @@ class ProcessShapefileView(APIView):
             threshold = serializer.validated_data['threshold']
             user_id = serializer.validated_data['user_id']
             proposal_id = serializer.validated_data['proposal_id']
+            merge_decisions = serializer.validated_data.get('merge_decisions') or {}
 
             # Verify user matches authenticated user
             if request.user.id != user_id and not request.user.is_superuser:
@@ -3887,7 +3888,7 @@ class ProcessShapefileView(APIView):
             proposal.save()
 
             # Process the shapefile with the given threshold
-            result = self.process_shapefile_with_threshold(proposal, threshold, user_id)
+            result = self.process_shapefile_with_threshold(proposal, threshold, user_id, merge_decisions)
 
             if not result['success']:
                 return Response(
@@ -4060,11 +4061,21 @@ class ProcessShapefileView(APIView):
 
         return processing_run, dump_info
 
-    def process_shapefile_with_threshold(self, proposal, threshold, user_id):
+    def process_shapefile_with_threshold(self, proposal, threshold, user_id, merge_decisions=None):
         """
         Process shapefile with sliver removal based on threshold.
         Runs pg_dump before processing to capture a pre-processing snapshot.
+
+        merge_decisions: optional dict of sliver key -> neighbour key / 'skip'
+        from the identify stage (see sliver_merge.find_and_merge).
         """
+        merge_decisions = merge_decisions or {}
+        # Restore the full saved decision map (and remembered 'no-merge' keys),
+        # then overlay the new user decisions.
+        saved = dict(proposal.sliver_merge_decisions or {})
+        for key in (proposal.skipped_sliver_keys or []):
+            saved.setdefault(key, 'skip')
+        merge_decisions = {**saved, **merge_decisions}
         try:
             from django.db import transaction, DatabaseError
             from silrec.components.proposals.models import ShapefileProcessingRun, SavepointRecord, AuditLog, ShapefileProcessing
@@ -4095,7 +4106,7 @@ class ProcessShapefileView(APIView):
                 processing_run, dump_info = self._run_pg_dump(proposal, user_id, threshold)
                 ssm = ShapefileSliversMerger(proposal_id=proposal.id, threshold=threshold, user_id=user_id)
             try:
-                list_state = ssm.create_gdf()
+                list_state = ssm.create_gdf(merge_decisions=merge_decisions)
 
                 geom_data = ssm.prep_proposal_data(list_state)
 
@@ -4107,6 +4118,16 @@ class ProcessShapefileView(APIView):
                 )
                 proposal.geojson_data_processed_iters = geom_data
                 proposal.save()
+
+                # Persist the full decision map (and derived skip keys) so every
+                # choice — merge target or "do not merge" — is remembered on
+                # subsequent identify/process runs.
+                Proposal.objects.filter(pk=proposal.id).update(
+                    sliver_merge_decisions=dict(merge_decisions),
+                    skipped_sliver_keys=sorted(
+                        k for k, v in merge_decisions.items() if v == 'skip'
+                    ),
+                )
 
             except Exception as e:
                 logger.error(f"Error during shapefile processing: {str(e)}")
@@ -4145,6 +4166,143 @@ class ProcessShapefileView(APIView):
                 'message': 'Error processing shapefile geometries',
                 'errors': [str(e)]
             }
+
+class IdentifySliversView(APIView):
+    """API endpoint for the initial (identify) stage of shapefile processing.
+
+    Reports the slivers that would be merged, flagging the subset that require
+    a user decision (ObjectiveLkp.auto_merge=False AND cut from a historical
+    polygon). Read-only: no database writes are performed.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        try:
+            serializer = ShapefileProcessRequestSerializer(data=request.data)
+            if not serializer.is_valid():
+                return Response(
+                    {'error': 'Invalid request', 'details': serializer.errors},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            threshold = serializer.validated_data['threshold']
+            user_id = serializer.validated_data['user_id']
+            proposal_id = serializer.validated_data['proposal_id']
+
+            if request.user.id != user_id and not request.user.is_superuser:
+                return Response(
+                    {'error': 'User ID mismatch'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            try:
+                proposal = Proposal.objects.get(id=proposal_id)
+            except Proposal.DoesNotExist:
+                return Response(
+                    {'error': f'Proposal with ID {proposal_id} not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if not proposal.shapefile_json:
+                return Response(
+                    {'error': 'No shapefile has been uploaded for this proposal'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # Global lock (same rule as processing)
+            locked_by_id, locked_by_lodgement = _get_processing_lock_info(
+                exclude_proposal_id=proposal.id
+            )
+            if locked_by_id is not None:
+                return Response(
+                    {'error': f'Not permitted — locked by proposal {locked_by_lodgement}'},
+                    status=status.HTTP_423_LOCKED,
+                )
+
+            ssm = ShapefileSliversMerger(
+                proposal_id=proposal.id, threshold=threshold, user_id=user_id
+            )
+            review = ssm.identify_slivers_for_review(
+                saved_decisions=proposal.sliver_merge_decisions or {},
+            )
+
+            return Response({
+                'success': True,
+                'proposal_id': proposal.id,
+                'threshold': threshold,
+                'total_slivers': review['total_slivers'],
+                'auto_merge_slivers': review['auto_merge_slivers'],
+                'remembered_skipped': review['remembered_skipped'],
+                'prompted': review['prompted'],
+                'auto_mergeable': review['auto_mergeable'],
+                'contexts': review['contexts'],
+            })
+
+        except Exception as e:
+            logger.error(f"Error identifying slivers: {str(e)}", exc_info=True)
+            return Response(
+                {'error': f'Error identifying slivers: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
+class SaveSliverDecisionsView(APIView):
+    """Persist the user's sliver merge decisions WITHOUT running processing.
+
+    Lets the user close the review and come back later with their decisions
+    remembered (restored via saved_decision on the next identify call).
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        try:
+            user_id = request.data.get('user_id')
+            proposal_id = request.data.get('proposal_id')
+            merge_decisions = request.data.get('merge_decisions') or {}
+
+            if user_id is None or proposal_id is None:
+                return Response(
+                    {'error': 'user_id and proposal_id are required'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if request.user.id != user_id and not request.user.is_superuser:
+                return Response(
+                    {'error': 'User ID mismatch'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            try:
+                proposal = Proposal.objects.get(id=proposal_id)
+            except Proposal.DoesNotExist:
+                return Response(
+                    {'error': f'Proposal with ID {proposal_id} not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            # Persist the full decision map and derived skip keys (no processing).
+            Proposal.objects.filter(pk=proposal.id).update(
+                sliver_merge_decisions=dict(merge_decisions),
+                skipped_sliver_keys=sorted(
+                    k for k, v in merge_decisions.items() if v == 'skip'
+                ),
+            )
+
+            return Response({
+                'success': True,
+                'proposal_id': proposal.id,
+                'saved': len(merge_decisions),
+            })
+
+        except Exception as e:
+            logger.error(f"Error saving sliver decisions: {str(e)}", exc_info=True)
+            return Response(
+                {'error': f'Error saving sliver decisions: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
 
 class RevertShapefileProcessingView(APIView):
     """API endpoint for reverting shapefile processing by restoring a pg_dump"""

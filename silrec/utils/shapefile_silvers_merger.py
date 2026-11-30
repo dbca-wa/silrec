@@ -19,7 +19,7 @@ import reversion
 #from silrec.utils.plot_utils import plot_gdf as plot
 #from silrec.utils.plot_utils import plot_overlay, plot_multi
 #from silrec.utils.plot_canvas import create_tabbed_charts
-from silrec.utils.sliver_merge import find_and_merge
+from silrec.utils.sliver_merge import find_and_merge, identify_merge_candidates
 from silrec.utils.sliver_test1 import identify_slivers
 
 from silrec.utils.write_polygons_to_db import write_polygons_to_db
@@ -254,10 +254,16 @@ class ShapefileSliversMerger():
         logger.info('Backup tables dropped (changes kept).')
         return {'success': True, 'action': 'keep'}
 
-    def create_gdf(self, savepoint_callback=None):
+    def create_gdf(self, savepoint_callback=None, merge_decisions=None):
         '''
         Main processing method that creates the merged GeoDataFrames
+
+        merge_decisions: optional dict mapping a sliver's WKB-hex key to the
+        WKB-hex key of the neighbour to merge into, or 'skip' to leave it
+        unmerged (see silrec.utils.sliver_merge.find_and_merge). When None the
+        original auto-merge behaviour is preserved.
         '''
+        merge_decisions = merge_decisions or {}
 
         #logger.info(self.proposal_id, self.gdf_shpfile, self.threshold, self.user_id)
         idx_count = 0
@@ -330,7 +336,7 @@ class ShapefileSliversMerger():
                         gdf_result = self.process_cookie_cut(gdf_hist)
 
                         # Assemble result with cohort data
-                        gdf_result = self.assemble_gdf_result(gdf_result, gdf_hist, cohort_id, op_id, idx_count)
+                        gdf_result = self.assemble_gdf_result(gdf_result, gdf_hist, cohort_id, op_id, idx_count, merge_decisions=merge_decisions)
 
                         # Get initial cohort data
                         gdf_cht_init, cohort_gdf_init = self.merge_cohort_data_init(gdf_result, gdf_hist)
@@ -767,6 +773,149 @@ class ShapefileSliversMerger():
 
         return geom_data
 
+    def identify_slivers_for_review(self, saved_decisions=None):
+        '''READ-ONLY initial stage: overlay each shapefile polygon onto the
+        historical polygons, cookie-cut, and identify the slivers that
+        ``find_and_merge`` would auto-merge during processing.
+
+        For each sliver belonging to an objective with ``ObjectiveLkp.auto_merge
+        = False`` AND cut from a historical polygon, a prompt candidate is
+        returned (with neighbour options) so the user can decide whether and
+        into which neighbour to merge. All other slivers are returned in the
+        ``auto_mergeable`` list (they will be auto-merged, no prompt).
+
+        All slivers are returned every time — previously-saved decisions are
+        carried on each candidate as ``saved_decision`` so the UI can pre-select
+        them, and the user can still update them.
+
+        ``saved_decisions``: the full previously-saved decision map (sliver key
+        -> neighbour key or 'skip'). Prompted candidates carry their saved
+        decision as ``saved_decision`` so the UI can restore it.
+
+        No database writes are performed.
+
+        Returns:
+            dict: {
+                'total_slivers': int,
+                'auto_merge_slivers': int,
+                'remembered_skipped': int,
+                'prompted': [ candidate, ... ],        # needs a user decision
+                'auto_mergeable': [ candidate, ... ],  # will be auto-merged
+                'contexts': { '1': [ geometry, ... ], ... },  # full cut-polygon outlines per iteration
+            }
+            Each candidate: {
+                'iteration': int,
+                'obj_code': str,
+                'objective_description': str,
+                'auto_merge': bool,
+                'saved_decision': None | str,
+                'sliver': { 'key', 'area_ha', 'ratio', 'geometry' },
+                'neighbours': [ { 'key', 'shared_length', 'area_ha', 'geometry' } ],
+            }
+        '''
+        saved_decisions = saved_decisions or {}
+        prompted = []
+        auto_mergeable = []
+        remembered_skipped = 0
+        contexts = {}
+
+        for index, row in self.gdf_shpfile.iterrows():
+            self.gdf_single = gpd.GeoDataFrame(
+                [row], geometry=[row.geometry], crs=settings.CRS_GDA94
+            )
+            self.gdf_single = self.set_data(self.gdf_single, poly_type='BASE')
+
+            # Resolve objective (and its auto_merge flag) for this polygon.
+            try:
+                obj_code = self.gdf_single.iloc[0].obj_code
+                obj_code_lkp = ObjectiveLkp.objects.get(obj_code__contains=obj_code)
+            except Exception:
+                obj_code = 'JCROP1'
+                obj_code_lkp = ObjectiveLkp.objects.get(obj_code__contains=obj_code)
+            auto_merge = bool(obj_code_lkp.auto_merge)
+
+            # Intersecting historical polygons (read-only).
+            gdf_hist = self.get_polygons_gdf(
+                self.gdf_single, 'polygon', self.proposal_id
+            )
+            gdf_hist.rename(columns={'geom': 'geometry'}, inplace=True)
+            gdf_hist.set_geometry('geometry', inplace=True)
+            gdf_hist.set_crs(settings.CRS_GDA94, inplace=True)
+
+            # Cookie-cut (same geometry pipeline as create_gdf).
+            gdf_result = self.process_cookie_cut(gdf_hist)
+
+            # Full cut-polygon outline set for this iteration (context layer).
+            contexts[int(index) + 1] = self._gdf_to_geojson_geometries(gdf_result)
+
+            for c in identify_merge_candidates(gdf_result, self.threshold):
+                poly_type = gdf_result.loc[c['index']].get('poly_type', '')
+                is_cut_from_historical = (str(poly_type).upper() == 'HIST')
+
+                if (not auto_merge) and is_cut_from_historical:
+                    cand = self._candidate_to_dict(
+                        index, obj_code_lkp, c, gdf_result, auto_merge=False
+                    )
+                    cand['saved_decision'] = saved_decisions.get(c['key'])
+                    if cand['saved_decision'] == 'skip':
+                        remembered_skipped += 1
+                    prompted.append(cand)
+                else:
+                    auto_mergeable.append(self._candidate_to_dict(
+                        index, obj_code_lkp, c, gdf_result, auto_merge=True
+                    ))
+
+        return {
+            'total_slivers': len(auto_mergeable) + len(prompted),
+            'auto_merge_slivers': len(auto_mergeable),
+            'remembered_skipped': remembered_skipped,
+            'prompted': prompted,
+            'auto_mergeable': auto_mergeable,
+            'contexts': contexts,
+        }
+
+    def _candidate_to_dict(self, iter_index, obj_code_lkp, candidate, gdf_result, auto_merge=True):
+        '''Build a JSON-serialisable candidate with EPSG:4326 geometry.'''
+        sliver_geom = gdf_result.loc[candidate['index']].geometry
+        neighbours = []
+        for n in candidate['neighbours']:
+            n_geom = gdf_result.loc[n['index']].geometry
+            neighbours.append({
+                'key': n['key'],
+                'shared_length': n['shared_length'],
+                'area_ha': round(n['area'] / 10000.0, 4),
+                'geometry': self._geom_to_geojson(n_geom, gdf_result.crs),
+            })
+
+        return {
+            'iteration': int(iter_index) + 1,
+            'obj_code': str(obj_code_lkp.obj_code or ''),
+            'objective_description': (
+                obj_code_lkp.description or obj_code_lkp.definition or ''
+            ),
+            'auto_merge': bool(auto_merge),
+            'sliver': {
+                'key': candidate['key'],
+                'area_ha': round(candidate['area'] / 10000.0, 4),
+                'ratio': round(candidate['ratio'], 4),
+                'geometry': self._geom_to_geojson(sliver_geom, gdf_result.crs),
+            },
+            'neighbours': neighbours,
+        }
+
+    def _geom_to_geojson(self, geom, src_crs):
+        '''Return a single geometry as a GeoJSON geometry dict (EPSG:4326).'''
+        gs = gpd.GeoSeries([geom], crs=src_crs).to_crs(settings.CRS)
+        return json.loads(gs.to_json())['features'][0]['geometry']
+
+    def _gdf_to_geojson_geometries(self, gdf):
+        '''Return every geometry in ``gdf`` as a list of EPSG:4326 GeoJSON
+        geometry dicts (used for the context/outline layer of the review map).'''
+        if gdf is None or len(gdf) == 0:
+            return []
+        gj = json.loads(gdf.to_crs(settings.CRS).to_json())
+        return [f['geometry'] for f in gj.get('features', [])]
+
     def set_data(self, gdf, polygon_id=0, poly_type=None):
         gdf['proposal_id'] = self.proposal_id
         gdf['polygon_id'] = polygon_id if 'polygon_id' not in gdf else gdf['polygon_id'].fillna(polygon_id)
@@ -1105,10 +1254,11 @@ class ShapefileSliversMerger():
 
         return gdf_cht_combined
 
-    def assemble_gdf_result(self, gdf_result, gdf_hist, cohort_id, op_id, iter_seq, revision=None):
+    def assemble_gdf_result(self, gdf_result, gdf_hist, cohort_id, op_id, iter_seq, revision=None, merge_decisions=None):
         '''
             Assembles the final result with polygon and cohort data
         '''
+        merge_decisions = merge_decisions or {}
 
         # OPTIMIZED: Bulk spatial join instead of row-by-row apply()
         centroids_gdf = gpd.GeoDataFrame(
@@ -1123,7 +1273,17 @@ class ShapefileSliversMerger():
 
         joined = gpd.sjoin(centroids_gdf, gdf_hist_join, how="left", predicate="intersects")
 
-        joined_reset = joined.reset_index(drop=True)
+        # A centroid can fall on the boundary of multiple overlapping
+        # historical polygons, making the sjoin one-to-many. Deduplicate to one
+        # row per source polygon (by idx) and align to gdf_result's row order so
+        # the column assignments below match lengths.
+        joined_reset = (
+            joined
+            .drop_duplicates(subset='idx', keep='first')
+            .set_index('idx')
+            .reindex(range(len(gdf_result)))
+            .reset_index(drop=True)
+        )
         gdf_result = gdf_result.reset_index(drop=True)
         gdf_result['polygon_id'] = joined_reset['polygon_id'].values
         gdf_result['name'] = joined_reset['name'].values
@@ -1135,7 +1295,7 @@ class ShapefileSliversMerger():
             columns=['index','is_sliver','sliver_ratio', 'area', 'length','intersect_area', 'overlap_perc'],
             inplace=True, errors='ignore'
         )
-        gdf_result = find_and_merge(gdf_result, self.threshold) # merge 'small' polygons with longest neighbour
+        gdf_result = find_and_merge(gdf_result, self.threshold, decisions=merge_decisions) # merge 'small' polygons with longest neighbour (or user-chosen neighbour)
 
         gdf_result = self.add_cht_id_to_gdf_sql(gdf_result)
         gdf_result = self.classify_polygons(gdf_result, self.gdf_single, tolerance=0.95)  # set poly_type 'CUT' or 'BASE'

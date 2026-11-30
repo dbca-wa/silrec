@@ -145,26 +145,103 @@ def merge_target_into_neighbor(target_gdf, neighbor_gdf, full_gdf):
 
     return updated_gdf
 
+
+def _wkb_key(geom):
+    """Stable string key for a geometry — used to correlate a sliver identified
+    in the identify stage with the same geometry in the merge stage."""
+    return geom.wkb_hex
+
+
+def find_neighbours_with_boundaries(target_geom, full_gdf, target_idx):
+    """Return every touching/intersecting neighbour of ``target_geom`` (excluding
+    the target itself), ordered by shared boundary length descending.
+
+    Returns a list of dicts: {index, area, shared_length}. Only neighbours with
+    a positive shared boundary length (i.e. a shared edge, not just a point
+    touch) are included.
+    """
+    neighbour_candidates = full_gdf[
+        (full_gdf.geometry.touches(target_geom) |
+         full_gdf.geometry.intersects(target_geom)) &
+        (full_gdf.index != target_idx)
+    ]
+
+    neighbours = []
+    for idx, row in neighbour_candidates.iterrows():
+        shared = target_geom.boundary.intersection(row.geometry.boundary)
+        neighbours.append({
+            'index': int(idx),
+            'key': _wkb_key(row.geometry),
+            'area': float(row.geometry.area),
+            'shared_length': float(shared.length),
+        })
+
+    neighbours = [n for n in neighbours if n['shared_length'] > 0]
+    neighbours.sort(key=lambda n: n['shared_length'], reverse=True)
+    return neighbours
+
+
+def identify_merge_candidates(full_gdf, sliver_threshold):
+    """Identify polygons with area/length < ``sliver_threshold`` that
+    ``find_and_merge`` would merge, and enumerate each one's neighbour
+    candidates (ordered by shared boundary length).
+
+    This is READ-ONLY — it does not mutate ``full_gdf``. Used by the initial
+    (identify) stage of shapefile processing so the user can decide whether and
+    into which neighbour each sliver is merged.
+
+    Returns a list of candidate dicts:
+        {key, index, area, length, ratio, neighbours: [{key, index, area, shared_length}, ...]}
+    """
+    if full_gdf is None or len(full_gdf) == 0:
+        return []
+
+    target_gdf = full_gdf[full_gdf.area / full_gdf.length < sliver_threshold]
+
+    candidates = []
+    for target_idx in target_gdf.index.tolist():
+        target_geom = full_gdf.loc[target_idx].geometry
+        length = float(target_geom.length)
+        candidates.append({
+            'key': _wkb_key(target_geom),
+            'index': int(target_idx),
+            'area': float(target_geom.area),
+            'length': length,
+            'ratio': float(target_geom.area / length) if length else 0.0,
+            'neighbours': find_neighbours_with_boundaries(
+                target_geom, full_gdf, target_idx
+            ),
+        })
+
+    return candidates
+
+
 #def find_and_merge(target_gdf, full_gdf):
-def find_and_merge(full_gdf, sliver_threshold):
+def find_and_merge(full_gdf, sliver_threshold, decisions=None):
     """
     Iterate through each target polygon, find its largest neighbor, and merge the target into that neighbor.
     Returns updated GeoDataFrame with reduced polygon count.
 
     Parameters:
     -----------
-    target_gdf : GeoDataFrame
-        GeoDataFrame containing target polygons to be merged into their neighbors
     full_gdf : GeoDataFrame
         Full GeoDataFrame containing all polygons
     sliver_threshold:
         Area per unit Length threshold
         gdf.area/gdf.length < sliver_threshold
+    decisions : dict, optional
+        Maps a sliver's stable geometry key (WKB hex) to either the stable key
+        of the neighbour to merge into, or the literal string ``'skip'`` to
+        leave the sliver unmerged. Slivers absent from ``decisions`` (or with a
+        ``None`` value) fall back to the default longest-boundary merge. This is
+        how the identify stage's user decisions are applied. When omitted the
+        behaviour is identical to the original auto-merge.
     Returns:
     --------
     GeoDataFrame
-        Updated GeoDataFrame with target polygons merged into their largest neighbors
+        Updated GeoDataFrame with target polygons merged into their neighbours
     """
+    decisions = decisions or {}
     target_gdf = full_gdf[full_gdf.area/full_gdf.length < sliver_threshold]
 
     if len(target_gdf) == 0:
@@ -184,10 +261,26 @@ def find_and_merge(full_gdf, sliver_threshold):
 
         # Get current version of the target
         current_target = current_gdf.loc[[target_idx]]
+        target_key = _wkb_key(current_target.geometry.iloc[0])
 
-        # Find largest neighbor for this target
-        #largest_neighbor = find_largest_neighbor(current_target, current_gdf)
-        largest_neighbor = find_longest_boundary_neighbour(current_target, current_gdf)
+        # Resolve the user decision for this sliver (if any)
+        decision = decisions.get(target_key)
+        if decision == 'skip':
+            continue
+
+        if decision is not None:
+            # Merge into the user-chosen neighbour (identified by geometry key)
+            matches = current_gdf[
+                (current_gdf.geometry.apply(_wkb_key) == decision) &
+                (current_gdf.index != target_idx)
+            ]
+            if len(matches) == 0:
+                continue
+            neighbor_idx = matches.index[0]
+            largest_neighbor = current_gdf.loc[[neighbor_idx]]
+        else:
+            # Default: merge into the neighbour with the longest shared boundary
+            largest_neighbor = find_longest_boundary_neighbour(current_target, current_gdf)
 
         if largest_neighbor is not None:
             neighbor_idx = largest_neighbor.index[0]

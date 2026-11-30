@@ -309,6 +309,8 @@ class ObjectiveLkp(models.Model):
     zobjective = models.CharField(db_column='zObjective', max_length=150, blank=True, null=True, db_comment="Precise statement of objective for patch / vegetation\n\n**This should be properly articulated in the definition; I don't think it is used in any query/report")  # Field name made lowercase.
     ztimeframe = models.CharField(max_length=50, blank=True, null=True, db_comment='Definition or description of any timeframe attribute to be recorded for the objective.\n\nUnless this is referenced in a query/report (or may be), then possibly this column could be relegated.')
 
+    auto_merge = models.BooleanField(default=True, db_comment='If True (default), shapefile slivers for this objective are auto-merged into the neighbour with the longest shared boundary during "Process Shapefile". If False, slivers that are cut from historical polygons are presented to the user, who decides whether and into which neighbour to merge.')
+
     def __str__(self):
         return self.obj_code
 

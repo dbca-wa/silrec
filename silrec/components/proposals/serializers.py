@@ -798,6 +798,12 @@ class ShapefileProcessRequestSerializer(serializers.Serializer):
     threshold = serializers.FloatField(required=False, default=5.0, min_value=0.1, max_value=100)
     user_id = serializers.IntegerField(required=True)
     proposal_id = serializers.IntegerField(required=True)
+    merge_decisions = serializers.DictField(
+        required=False,
+        default=dict,
+        help_text="Optional map of sliver WKB-hex key -> neighbour WKB-hex key "
+                  "(or 'skip' to leave unmerged), from the identify stage.",
+    )
 
     def validate_threshold(self, value):
         if value < 0.1:

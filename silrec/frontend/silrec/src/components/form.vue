@@ -174,7 +174,7 @@
                                 v-if="showSliverReviewIcon"
                                 class="btn btn-outline-info view-review-btn"
                                 @click="openSliverReviewReadOnly"
-                                title="View sliver merge review (read-only)"
+                                title="View sliver merge details (read-only)"
                             >
                                 <i class="bi bi-eye"></i>
                             </button>

@@ -207,6 +207,14 @@
                                             }}
                                         </td>
                                     </tr>
+                                    <tr>
+                                        <th class="field-label">
+                                            Polygon ID:
+                                        </th>
+                                        <td class="field-value">
+                                            {{ getPolygonId(selectedFeature) }}
+                                        </td>
+                                    </tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1170,11 +1178,15 @@ export default {
         },
 
         isBlockDisabled() {
-            return !this.filters.district;
+            // Block is always selectable — including when the district filter is
+            // "All Districts" (empty), which previously disabled it.
+            return false;
         },
 
         isCompartmentDisabled() {
-            return !this.filters.block;
+            // Compartment is always selectable — including when the block filter
+            // is "All Blocks" (empty), which previously disabled it.
+            return false;
         },
 
         popupStyle() {
@@ -1606,6 +1618,12 @@ export default {
             }
 
             return value;
+        },
+
+        getPolygonId(feature) {
+            const value = this.getFeatureValue(feature, 'polygon_id');
+            const parsed = parseInt(value, 10);
+            return Number.isNaN(parsed) ? value : parsed;
         },
 
         getFeatureYear(feature, fieldKey) {

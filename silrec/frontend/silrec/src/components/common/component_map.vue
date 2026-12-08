@@ -839,6 +839,7 @@ export default {
                 { key: 'regen_date', label: 'Regeneration Date (year)' },
                 { key: 'resid_spha', label: 'Residual SPHA' },
                 { key: 'target_spha', label: 'Target SPHA' },
+                { key: 'polygon_id', label: 'Polygon ID' },
             ],
         };
     },
@@ -1859,6 +1860,12 @@ export default {
         formatFeatureValue(key, value) {
             if (value === undefined || value === null || value === '') {
                 return 'N/A';
+            }
+
+            // Polygon ID is an identifier — render as a plain integer, not a float.
+            if (key === 'polygon_id') {
+                const n = parseInt(value, 10);
+                return Number.isNaN(n) ? value : n;
             }
 
             // Date fields may be ISO strings or epoch millis (from pandas/gdf)

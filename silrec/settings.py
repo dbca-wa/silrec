@@ -40,7 +40,8 @@ INCLUDE_ROOT_VIEW = env("INCLUDE_ROOT_VIEW", False)
 REQUEST_TIMEOUT = env('REQUEST_TIMEOUT', 300) # 20 secs
 
 CRS = env('CRS', 'epsg:4326')
-CRS_CARTESIAN = env('CRS_CARTESIAN', 'epsg:3043')
+#CRS_CARTESIAN = env('CRS_CARTESIAN', 'epsg:3043')
+CRS_CARTESIAN = env('CRS_CARTESIAN', 'epsg:9473')
 CRS_GDA94 = env('CRS_GDA94', 'epsg:28350')
 OGR2OGR = env('OGR2OGR', '/usr/bin/ogr2ogr')
 

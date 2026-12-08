@@ -4410,6 +4410,65 @@ class SliverReviewView(APIView):
         return result
 
 
+class AreaReconciliationView(APIView):
+    """Reverse out the original (pre-cut) area of historical polygons touched by
+    a proposal's shapefile processing, and verify area conservation against the
+    current polygon/cohort/assign_cht_to_ply tables."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        try:
+            proposal_id = request.data.get('proposal_id')
+            user_id = request.data.get('user_id')
+
+            if proposal_id is None:
+                return Response(
+                    {'error': 'proposal_id is required'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if user_id is not None and request.user.id != user_id and not request.user.is_superuser:
+                return Response(
+                    {'error': 'User ID mismatch'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            try:
+                proposal = Proposal.objects.get(id=proposal_id)
+            except Proposal.DoesNotExist:
+                return Response(
+                    {'error': f'Proposal with ID {proposal_id} not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            from silrec.utils.area_reconciliation import reverse_out_original_area
+            rows = reverse_out_original_area(proposal)
+
+            passed = sum(1 for r in rows if r['pass'] is True)
+            failed = sum(1 for r in rows if r['pass'] is False)
+            unchecked = sum(1 for r in rows if r['pass'] is None)
+
+            return Response({
+                'success': True,
+                'proposal_id': proposal.id,
+                'rows': rows,
+                'summary': {
+                    'total_originals': len(rows),
+                    'passed': passed,
+                    'failed': failed,
+                    'unchecked': unchecked,
+                },
+            })
+
+        except Exception as e:
+            logger.error(f"Error computing area reconciliation: {str(e)}", exc_info=True)
+            return Response(
+                {'error': f'Error computing area reconciliation: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
 class RevertShapefileProcessingView(APIView):
     """API endpoint for reverting shapefile processing by restoring a pg_dump"""
 

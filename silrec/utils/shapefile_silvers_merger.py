@@ -186,10 +186,13 @@ class ShapefileSliversMerger():
         """
         with connection.cursor() as cursor:
             for src, dst in zip(self.BASELINE_TABLES, self.BACKUP_TABLES):
-                cursor.execute(f"""
-                    CREATE TABLE IF NOT EXISTS {dst} (LIKE {src} INCLUDING ALL)
-                """)
-                cursor.execute(f'TRUNCATE TABLE {dst}')
+                # Drop + recreate so the backup table always matches the CURRENT
+                # source schema (CREATE TABLE IF NOT EXISTS ... LIKE does not
+                # update an existing table, so a column added to a live table —
+                # e.g. polygon.area_ha_orig / orig_polygon_id — would otherwise
+                # leave the backup table stale and break the SELECT * INSERT).
+                cursor.execute(f'DROP TABLE IF EXISTS {dst} CASCADE')
+                cursor.execute(f"CREATE TABLE {dst} (LIKE {src} INCLUDING ALL)")
                 cursor.execute(f'INSERT INTO {dst} SELECT * FROM {src}')
         logger.info('Baseline backup created for %s', self.BASELINE_TABLES)
         return {'success': True}

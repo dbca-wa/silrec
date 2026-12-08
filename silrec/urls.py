@@ -195,6 +195,12 @@ urlpatterns = [
     ),
 
     re_path(
+        r"^api/proposal/(?P<pk>\d+)/area_reconciliation/$",
+        proposal_api.AreaReconciliationView.as_view(),
+        name="area-reconciliation",
+    ),
+
+    re_path(
         r"^api/proposal/(?P<pk>\d+)/delete_shapefile/$",
         proposal_api.DeleteShapefileView.as_view(),
         name="delete-shapefile",

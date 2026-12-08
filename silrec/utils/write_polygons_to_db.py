@@ -191,11 +191,25 @@ def _insert_duplicate_polygon(row, new_polygon_id, request_metrics, iter_seq):
     user_id = request_metrics.user.id
 
     try:
+        # Inherit the base marker (original area + lineage) from the parent
+        # polygon this piece was cut from, so the original area can be reversed
+        # out after any number of cuts.
+        area_ha_orig = None
+        orig_polygon_id = None
+        parent = Polygon.objects.filter(polygon_id=int(row['polygon_id'])).first()
+        if parent is not None:
+            if _ensure_base_marker(parent):
+                parent.save(update_fields=['area_ha_orig', 'orig_polygon_id'])
+            area_ha_orig = parent.area_ha_orig
+            orig_polygon_id = parent.orig_polygon_id
+
         ply = Polygon.objects.create(
             polygon_id=int(new_polygon_id),
             name=row['name'],
             compartment_id=row['compartment'],
             area_ha=row['area_ha'],
+            area_ha_orig=area_ha_orig,
+            orig_polygon_id=orig_polygon_id,
             sp_code=row['sp_code'],
             proposal_id=proposal_id_row,
             geom=MultiPolygon(geom) if geom is not None and geom.geom_type == 'Polygon' else geom,
@@ -228,6 +242,10 @@ def _update_existing_polygon(row, polygon_id, request_metrics, iter_seq):
         raw_geom = poly_orig.__dict__.get('geom')
         if raw_geom is not None and raw_geom.geom_type == 'Polygon':
             poly_orig.__dict__['geom'] = MultiPolygon(raw_geom)
+
+        # Capture the base marker (original area + lineage) before overwriting
+        # area_ha, so the original area can be reversed out after any number of cuts.
+        _ensure_base_marker(poly)
 
         # Update fields
         poly.name = row['name']
@@ -267,6 +285,27 @@ def _get_next_polygon_id():
     """Return the next available polygon_id (max existing + 1)."""
     max_id = Polygon.objects.aggregate(models.Max('polygon_id'))['polygon_id__max']
     return (int(max_id) or 0) + 1
+
+
+def _ensure_base_marker(poly):
+    """Set the base-marker fields (area_ha_orig, orig_polygon_id) if not already set.
+
+    Must be called BEFORE ``poly.area_ha`` is overwritten on a cut, so that
+    ``area_ha_orig`` captures the pre-cut (original) area. Once set, the markers
+    are inherited unchanged by every descendant piece, which lets a later
+    reconciliation reverse out the original area across any number of cuts.
+
+    Returns True if the in-memory object was changed (caller decides whether to
+    persist).
+    """
+    changed = False
+    if poly.area_ha_orig is None:
+        poly.area_ha_orig = poly.area_ha
+        changed = True
+    if poly.orig_polygon_id is None:
+        poly.orig_polygon_id = poly.polygon_id
+        changed = True
+    return changed
 
 
 def _prepare_for_json(obj):

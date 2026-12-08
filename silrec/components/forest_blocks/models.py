@@ -567,6 +567,8 @@ class Polygon(models.Model):
     name = models.CharField(max_length=10, blank=True, null=True, db_comment="Formerly 'PolyID'\nName of the polygon, usually descriptive of the administrative unit containing the polygon, e.g. code for forest block and compartment")
     compartment = models.ForeignKey(Compartments, on_delete=models.CASCADE, db_column='compartment', db_comment='foreign key to compartment and blocks table')
     area_ha = models.FloatField(blank=True, null=True, db_comment='Area in ha of the polygon, as measured on flat/2D plane\nTrigger to calculate & populate ON UPDATE, ON CREATE')
+    area_ha_orig = models.FloatField(blank=True, null=True, db_comment='Original area (ha) of this polygon lineage before its first shapefile cut. Base marker for area reconciliation (reverse-out of the original area from the current polygon/cohort/assign_cht_to_ply tables).')
+    orig_polygon_id = models.IntegerField(blank=True, null=True, db_comment='polygon_id of the ancestor (pre-first-cut) polygon in this lineage. Null until the polygon is cut; inherited by every piece created from it.')
     sp_code = models.ForeignKey(SpatialPrecisionLkp, on_delete=models.CASCADE, db_column='sp_code', blank=True, null=True, db_comment='Code for spatial precision of mapping or capture method\nforeign key to lookup table')
     created_on = models.DateTimeField(blank=True, null=True, db_comment='Date/time of creation of the polygon in the SILREC database')
     created_by = models.CharField(max_length=50, blank=True, null=True, db_comment='user ID of person creating the polygon in the database')

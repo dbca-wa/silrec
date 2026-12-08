@@ -16,10 +16,15 @@ def create_temp_tables():
         # Create temporary tables structure WITH primary keys
         with connection.cursor() as cursor:
             cursor.execute("""
-                -- Create temporary tables with proper primary key constraints
-                CREATE TABLE IF NOT EXISTS tmp_polygon (LIKE polygon INCLUDING ALL);
-                CREATE TABLE IF NOT EXISTS tmp_assign_cht_to_ply (LIKE assign_cht_to_ply INCLUDING ALL);
-                CREATE TABLE IF NOT EXISTS tmp_cohort (LIKE cohort INCLUDING ALL);
+                -- Recreate temp tables to match the CURRENT source schema
+                -- (CREATE TABLE IF NOT EXISTS ... LIKE does not update an
+                -- existing table, so added columns would leave it stale).
+                DROP TABLE IF EXISTS tmp_assign_cht_to_ply CASCADE;
+                DROP TABLE IF EXISTS tmp_polygon CASCADE;
+                DROP TABLE IF EXISTS tmp_cohort CASCADE;
+                CREATE TABLE tmp_polygon (LIKE polygon INCLUDING ALL);
+                CREATE TABLE tmp_assign_cht_to_ply (LIKE assign_cht_to_ply INCLUDING ALL);
+                CREATE TABLE tmp_cohort (LIKE cohort INCLUDING ALL);
             """)
 
         # Copy data directly using raw SQL
@@ -78,4 +83,3 @@ def drop_prod_tables_django():
     print('DONE. Next ...')
     print('pg_restore -h localhost -p 5432 -U dev -d silrec_test3 silrec_3tables_14Mar2026.dump')
     print('pg_restore -h localhost -p 5432 -U dev -d silrec_test4 silrec_3tables_07Apr2026.dump')
-

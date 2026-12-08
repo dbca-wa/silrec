@@ -75,7 +75,16 @@
                                 @change="toggleLayer('layer4')"
                             />
                             <span class="layer-label">
-                                Geometry Collections
+                                <span class="layer-label-text">
+                                    Geometry Collections
+                                    <button
+                                        class="reconcile-icon-btn"
+                                        @click.stop="openReconciliation"
+                                        title="Reverse out the original polygon areas and verify area conservation"
+                                    >
+                                        <i class="bi bi-calculator"></i>
+                                    </button>
+                                </span>
                                 <span
                                     v-if="layer4FeatureCount > 0"
                                     class="feature-count-badge"
@@ -345,6 +354,234 @@
                 </div>
             </div>
 
+            <!-- Area Reconciliation Dialog -->
+            <div
+                v-if="showReconciliation"
+                class="cht-dialog-overlay"
+                @click="showReconciliation = false"
+            >
+                <div class="cht-dialog reconcile-dialog" @click.stop>
+                    <div class="popup-header">
+                        <h3>
+                            Area Reconciliation
+                            <span
+                                class="help-tip"
+                                data-tip="OK = pieces sum to the original within 0.01 ha. MISMATCH = a sliver was auto-merged into a neighbouring polygon (longest shared boundary), so that area moved to another polygon"
+                            >
+                                <i class="bi bi-question-circle"></i>
+                            </span>
+                        </h3>
+                        <div class="header-actions">
+                            <button
+                                @click="showReconciliation = false"
+                                class="close-btn"
+                            >
+                                ×
+                            </button>
+                        </div>
+                    </div>
+                    <div class="cht-content">
+                        <div
+                            v-if="reconciliationLoading"
+                            class="reconcile-loading"
+                        >
+                            <i class="bi bi-arrow-repeat me-1"></i>
+                            Calculating...
+                        </div>
+                        <div
+                            v-else-if="
+                                reconciliationData && reconciliationData.error
+                            "
+                            class="reconcile-error"
+                        >
+                            {{ reconciliationData.error }}
+                        </div>
+                        <div
+                            v-else-if="
+                                reconciliationData && reconciliationData.rows
+                            "
+                        >
+                            <div class="reconcile-summary">
+                                <span class="badge bg-secondary">
+                                    Originals:
+                                    {{
+                                        reconciliationData.summary
+                                            .total_originals
+                                    }}
+                                </span>
+                                <span class="badge bg-success">
+                                    Passed:
+                                    {{ reconciliationData.summary.passed }}
+                                </span>
+                                <span class="badge bg-danger">
+                                    Failed:
+                                    {{ reconciliationData.summary.failed }}
+                                </span>
+                                <span
+                                    v-if="reconciliationData.summary.unchecked"
+                                    class="badge bg-warning text-dark"
+                                >
+                                    Unchecked:
+                                    {{ reconciliationData.summary.unchecked }}
+                                </span>
+                            </div>
+
+                            <div class="table-container">
+                                <table class="cht-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Original Polygon</th>
+                                            <th>Original Area (ha)</th>
+                                            <th>Sum of Pieces (ha)</th>
+                                            <th>Diff (ha)</th>
+                                            <th>Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            v-for="row in reconciliationData.rows"
+                                            :key="row.orig_polygon_id"
+                                        >
+                                            <td>
+                                                {{ row.name || '' }}
+                                                ({{ row.orig_polygon_id }})
+                                            </td>
+                                            <td>
+                                                {{
+                                                    formatReconcileArea(
+                                                        row.area_ha_orig
+                                                    )
+                                                }}
+                                            </td>
+                                            <td>
+                                                {{
+                                                    formatReconcileArea(
+                                                        row.sum_area_ha
+                                                    )
+                                                }}
+                                            </td>
+                                            <td>
+                                                {{
+                                                    formatReconcileDiff(
+                                                        row.diff
+                                                    )
+                                                }}
+                                            </td>
+                                            <td>
+                                                <span
+                                                    v-if="row.pass === true"
+                                                    class="badge bg-success"
+                                                    >OK</span
+                                                >
+                                                <span
+                                                    v-else-if="
+                                                        row.pass === false
+                                                    "
+                                                    class="badge bg-danger"
+                                                    >MISMATCH</span
+                                                >
+                                                <span
+                                                    v-else
+                                                    class="badge bg-warning text-dark"
+                                                    >N/A</span
+                                                >
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                    <tfoot>
+                                        <tr class="reconcile-total-row">
+                                            <td>Total</td>
+                                            <td>
+                                                {{
+                                                    formatReconcileArea(
+                                                        reconciliationTotals
+                                                            .originalArea
+                                                    )
+                                                }}
+                                            </td>
+                                            <td>
+                                                {{
+                                                    formatReconcileArea(
+                                                        reconciliationTotals
+                                                            .sumPieces
+                                                    )
+                                                }}
+                                            </td>
+                                            <td>
+                                                {{
+                                                    formatReconcileDiff(
+                                                        reconciliationTotals.diff
+                                                    )
+                                                }}
+                                            </td>
+                                            <td></td>
+                                        </tr>
+                                    </tfoot>
+                                </table>
+                            </div>
+
+                            <h4 class="reconcile-subhead">
+                                Piece breakdown
+                                <span
+                                    class="help-tip"
+                                    data-tip="Each resulting sub-polygon after the cut, with its current area and the cohort/objective now assigned to it. Summing the pieces for one original polygon gives the 'Sum of Pieces' figure."
+                                >
+                                    <i class="bi bi-question-circle"></i>
+                                </span>
+                            </h4>
+                            <div class="table-container">
+                                <table class="cht-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Original</th>
+                                            <th>Piece Polygon</th>
+                                            <th>Area (ha)</th>
+                                            <th>Cohort</th>
+                                            <th>Objective</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <template
+                                            v-for="row in reconciliationData.rows"
+                                            :key="
+                                                'pieces-' + row.orig_polygon_id
+                                            "
+                                        >
+                                            <tr
+                                                v-for="piece in row.pieces"
+                                                :key="
+                                                    row.orig_polygon_id +
+                                                    '-' +
+                                                    piece.polygon_id
+                                                "
+                                            >
+                                                <td>
+                                                    {{ row.orig_polygon_id }}
+                                                </td>
+                                                <td>{{ piece.polygon_id }}</td>
+                                                <td>
+                                                    {{
+                                                        formatReconcileArea(
+                                                            piece.area_ha
+                                                        )
+                                                    }}
+                                                </td>
+                                                <td>
+                                                    {{ piece.cohort_id }}
+                                                </td>
+                                                <td>
+                                                    {{ piece.obj_code || '' }}
+                                                </td>
+                                            </tr>
+                                        </template>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <!-- Map control buttons -->
             <div class="map-controls">
                 <button
@@ -564,6 +801,9 @@ export default {
             showChtDialog: false,
             currentChtData: null,
             currentProposalId: null,
+            showReconciliation: false,
+            reconciliationData: null,
+            reconciliationLoading: false,
             showDataTable: true,
             selectedPolygonId: null,
             polygonHighlightLayer: null,
@@ -608,6 +848,20 @@ export default {
         },
         showCutPolygonTool() {
             return helpers.getSilrecSetting('showCutPolygonTool', false);
+        },
+        reconciliationTotals() {
+            if (!this.reconciliationData || !this.reconciliationData.rows) {
+                return { originalArea: 0, sumPieces: 0, diff: 0 };
+            }
+            let originalArea = 0;
+            let sumPieces = 0;
+            let diff = 0;
+            this.reconciliationData.rows.forEach((row) => {
+                originalArea += Number(row.area_ha_orig) || 0;
+                sumPieces += Number(row.sum_area_ha) || 0;
+                diff += Number(row.diff) || 0;
+            });
+            return { originalArea, sumPieces, diff };
         },
         popupStyle() {
             // Calculate max height based on map container height
@@ -900,6 +1154,57 @@ export default {
             } catch (error) {
                 return [];
             }
+        },
+
+        async openReconciliation() {
+            if (!this.currentProposalId) return;
+            this.reconciliationData = null;
+            this.reconciliationLoading = true;
+            this.showReconciliation = true;
+            try {
+                const url = `/api/proposal/${this.currentProposalId}/area_reconciliation/`;
+                const csrfToken = helpers.getCookie('csrftoken');
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': csrfToken,
+                    },
+                    body: JSON.stringify({
+                        proposal_id: this.currentProposalId,
+                    }),
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(
+                        data.error ||
+                            data.message ||
+                            'Failed to load reconciliation'
+                    );
+                }
+                this.reconciliationData = data;
+            } catch (error) {
+                console.error('Error loading area reconciliation:', error);
+                this.reconciliationData = { error: error.message };
+            } finally {
+                this.reconciliationLoading = false;
+            }
+        },
+
+        formatReconcileArea(value) {
+            if (value === null || value === undefined || value === '') {
+                return '—';
+            }
+            const num = Number(value);
+            return Number.isFinite(num) ? num.toFixed(4) : '—';
+        },
+
+        formatReconcileDiff(value) {
+            if (value === null || value === undefined || value === '') {
+                return '—';
+            }
+            const num = Number(value);
+            return Number.isFinite(num) ? num.toFixed(6) : '—';
         },
 
         initializeMap() {
@@ -1758,6 +2063,12 @@ export default {
     width: 100%;
 }
 
+.layer-label-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
 .feature-count-badge {
     display: inline-block;
     background-color: #007bff;
@@ -1987,6 +2298,100 @@ export default {
 .cht-table th:last-child,
 .cht-table td:last-child {
     border-right: none;
+}
+
+.reconcile-dialog {
+    width: 1100px;
+}
+
+.reconcile-summary {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.reconcile-summary .badge {
+    font-size: 12px;
+    padding: 6px 10px;
+}
+
+.reconcile-loading,
+.reconcile-error {
+    padding: 24px;
+    text-align: center;
+    color: #666;
+}
+
+.reconcile-error {
+    color: #dc3545;
+}
+
+.reconcile-subhead {
+    margin: 16px 0 8px 0;
+    color: #333;
+    font-size: 14px;
+    border-bottom: 2px solid #007bff;
+    padding-bottom: 4px;
+}
+
+.help-tip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    color: #6c757d;
+    cursor: help;
+    font-size: 0.85em;
+    margin-left: 6px;
+}
+
+.help-tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    background: rgba(33, 37, 41, 0.95);
+    color: #fff;
+    padding: 7px 10px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: normal;
+    line-height: 1.45;
+    white-space: normal;
+    width: max-content;
+    max-width: 560px;
+    z-index: 11000;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+    text-align: left;
+}
+
+.help-tip:hover::after {
+    opacity: 1;
+}
+
+.reconcile-total-row td {
+    font-weight: 700;
+    background-color: #f1f3f5;
+    border-top: 2px solid #495057;
+}
+
+.reconcile-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: none;
+    color: #007bff;
+    font-size: 13px;
+    padding: 0;
+    cursor: pointer;
+    line-height: 1;
+}
+
+.reconcile-icon-btn:hover {
+    color: #0056b3;
 }
 
 /* Floating merge panel styles are now in the child component */

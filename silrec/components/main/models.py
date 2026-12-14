@@ -281,6 +281,32 @@ class GlobalSettings(models.Model):
         return str(self.value).strip().lower() in ('true', '1', 'yes', 'on')
 
 
+class SqlQueryHistory(models.Model):
+    """A record of a statement run through the SQL Query tool."""
+
+    query = models.TextField(db_comment='The SQL statement that was executed')
+    user = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='sql_query_history',
+    )
+    is_write = models.BooleanField(default=False, db_comment='True if the statement modified data')
+    row_count = models.IntegerField(default=0, null=True, blank=True, db_comment='Rows returned (SELECT) or affected (write)')
+    error = models.TextField(blank=True, null=True, db_comment='Error message if the query failed')
+    created = models.DateTimeField(auto_now_add=True, db_comment='When the query was run')
+
+    class Meta:
+        db_table = 'sqlqueryhistory'
+        app_label = 'silrec'
+        ordering = ['-created']
+
+    def __str__(self):
+        preview = (self.query or '').strip().replace('\n', ' ')[:80]
+        return f'{preview} ({self.user.username if self.user else "?"})'
+
+
 ## -------------------------------------------------------------------------------------
 #
 ## Helper to collect all relation names (forward + reverse) for reversion.follow

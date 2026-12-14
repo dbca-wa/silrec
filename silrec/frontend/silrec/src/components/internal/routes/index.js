@@ -33,6 +33,7 @@ import SurveyDocumentDetail from '@/components/internal/survey_documents/survey_
 import BulkUpdate from '@/components/internal/bulk_update/bulk_update.vue';
 import ERDiagram from '@/components/internal/er_diagram.vue';
 import History from '@/components/internal/history.vue';
+import SqlQuery from '@/components/internal/sql_query.vue';
 
 export default {
     path: '/internal',
@@ -183,6 +184,11 @@ export default {
             path: 'history',
             component: History,
             name: 'history',
+        },
+        {
+            path: 'sql-query',
+            component: SqlQuery,
+            name: 'sql-query',
         },
     ],
 };

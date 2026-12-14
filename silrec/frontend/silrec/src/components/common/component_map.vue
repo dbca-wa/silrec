@@ -84,6 +84,15 @@
                                     >
                                         <i class="bi bi-calculator"></i>
                                     </button>
+                                    <button
+                                        class="reconcile-icon-btn"
+                                        @click.stop="exportShapefileReport"
+                                        title="Export shapefile processing report (.docx)"
+                                    >
+                                        <i
+                                            class="bi bi-file-earmark-arrow-down"
+                                        ></i>
+                                    </button>
                                 </span>
                                 <span
                                     v-if="layer4FeatureCount > 0"
@@ -494,16 +503,14 @@
                                             <td>
                                                 {{
                                                     formatReconcileArea(
-                                                        reconciliationTotals
-                                                            .originalArea
+                                                        reconciliationTotals.originalArea
                                                     )
                                                 }}
                                             </td>
                                             <td>
                                                 {{
                                                     formatReconcileArea(
-                                                        reconciliationTotals
-                                                            .sumPieces
+                                                        reconciliationTotals.sumPieces
                                                     )
                                                 }}
                                             </td>
@@ -1189,6 +1196,40 @@ export default {
                 this.reconciliationData = { error: error.message };
             } finally {
                 this.reconciliationLoading = false;
+            }
+        },
+
+        async exportShapefileReport() {
+            if (!this.currentProposalId) return;
+            try {
+                const url = `/api/proposal/${this.currentProposalId}/shapefile_report/`;
+                const response = await fetch(url);
+                if (!response.ok) {
+                    let msg = 'Failed to export report';
+                    try {
+                        const data = await response.json();
+                        msg = data.error || data.detail || msg;
+                    } catch (e) {
+                        // not JSON
+                    }
+                    throw new Error(msg);
+                }
+                const blob = await response.blob();
+                const link = document.createElement('a');
+                link.href = window.URL.createObjectURL(blob);
+                link.download = `proposal_${this.currentProposalId}_shapefile_report.docx`;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                window.URL.revokeObjectURL(link.href);
+            } catch (error) {
+                console.error('Error exporting shapefile report:', error);
+                await swal.fire({
+                    icon: 'error',
+                    title: 'Export Failed',
+                    text: error.message || 'Failed to export report.',
+                    confirmButtonText: 'OK',
+                });
             }
         },
 

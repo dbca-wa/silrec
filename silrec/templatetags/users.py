@@ -16,6 +16,16 @@ def is_silrec_admin(context):
     return silrec_helpers.is_silrec_admin(request)
 
 @register.simple_tag(takes_context=True)
+def can_access_sql_query(context):
+    # Direct (uncached) check: silrec_helpers.is_silrec_admin() goes through
+    # belongs_to(), whose 1-hour cache can hide newly-assigned group membership.
+    request = context['request']
+    user = request.user
+    if not user.is_authenticated:
+        return False
+    return user.is_superuser or user.groups.filter(name=settings.ADMIN_GROUP).exists()
+
+@register.simple_tag(takes_context=True)
 def _is_internal(context):
     request = context['request']
     return silrec_helpers.is_internal(request)

@@ -47,6 +47,33 @@ def update_proposal_comms_log_filename(instance, filename):
     return f"proposals/{instance.log_entry.proposal.id}/{filename}"
 
 
+def _geojson_to_gdf(geojson):
+    """Build a GeoDataFrame from a GeoJSON dict, bypassing GDAL's JSON parser.
+
+    ``gpd.read_file(json.dumps(...))`` can hit a pyogrio string-handling bug
+    that truncates the JSON mid-string ("JSON parsing error: continue").
+    Building from features avoids that path entirely.
+    """
+    features = geojson.get('features', []) if isinstance(geojson, dict) else geojson
+    crs = 'EPSG:4326'
+    if isinstance(geojson, dict):
+        crs_member = geojson.get('crs')
+        if isinstance(crs_member, dict):
+            name = crs_member.get('properties', {}).get('name')
+            if name:
+                crs = name
+    gdf = gpd.GeoDataFrame.from_features(features, crs=crs)
+    # Preserve the feature 'id' member as an 'id' column (GDAL's GeoJSON
+    # reader does the same, falling back to the feature index).
+    ids = [
+        feat.get('id') if isinstance(feat, dict) and feat.get('id') is not None else i
+        for i, feat in enumerate(features)
+    ]
+    if ids:
+        gdf.insert(0, 'id', ids)
+    return gdf
+
+
 class AdditionalDocumentType(RevisionedMixin):
     name = models.CharField(max_length=255, null=True, blank=True)
     help_text = models.CharField(max_length=255, null=True, blank=True)
@@ -443,18 +470,18 @@ class Proposal(RevisionedMixin, DirtyFieldsMixin):
 
     @property
     def geojson_shpfile_to_gdf(self):
-        """Return shapefile GeoJSON as a GeoDataFrame (read‑only)."""""
-        return gpd.read_file(json.dumps(self.shapefile_json))
+        """Return shapefile GeoJSON as a GeoDataFrame (read-only)."""
+        return _geojson_to_gdf(self.shapefile_json) if self.shapefile_json else None
 
     @property
     def geojson_hist_to_gdf(self):
         """Return shapefile GeoJSON as a GeoDataFrame (read‑only)."""""
-        return gpd.read_file(json.dumps(self.geojson_data_hist))
+        return _geojson_to_gdf(self.geojson_data_hist) if self.geojson_data_hist else None
 
     @property
     def geojson_processed_to_gdf(self):
         """Return shapefile GeoJSON as a GeoDataFrame (read‑only)."""""
-        return gpd.read_file(json.dumps(self.geojson_data_processed))
+        return _geojson_to_gdf(self.geojson_data_processed) if self.geojson_data_processed else None
 
     def get_shapefile_attributes_status(self):
         """

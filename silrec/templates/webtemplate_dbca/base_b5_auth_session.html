@@ -135,9 +135,13 @@
 							            {% include 'webtemplate_dbca/includes/staff_menu.html' %}
                                                               {% block menu_extra_dropdown_staff_top %}
                                                                     {% include 'webtemplate_dbca/includes/staff_menu_extras.html' %}
-							      {% endblock %}
-							      {% endif %}
-                                                              <li><hr class="dropdown-divider"></li>
+                                                                                                                                  {% endblock %}
+                                                                                                                                  {% endif %}
+                                                                                                                                  {% can_access_sql_query as can_sql_query %}
+{% if can_sql_query %}
+<li><a class="dropdown-item" href="/internal/sql-query" target="_blank" rel="noopener">SQL Query</a></li>
+{% endif %}
+                                                                                                                                  <li><hr class="dropdown-divider"></li>
 							      {% block menu_extra_dropdown_bottom %}
 							            {% include 'webtemplate_dbca/includes/menu_bottom.html' %}
 							      {% endblock %}

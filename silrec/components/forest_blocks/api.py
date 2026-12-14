@@ -2899,3 +2899,253 @@ class HistoryListView(APIView):
         if not excluded_ids:
             return versions
         return [v for v in versions if v.id not in excluded_ids]
+
+
+class ExportPolygonShapefileView(APIView):
+    """Export selected/filtered polygons as an ESRI shapefile (zip).
+
+    Body (JSON):
+      - polygon_ids: list[int] — polygons to export
+      - application_type_id: int (optional) — which ShapefileAttributeConfig to use
+      - scale: number (optional) — percent scale for a single geometry (100 = unchanged)
+      - rotation: number (optional) — rotation in arc-degrees for a single geometry (0 = unchanged)
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        import io
+        import zipfile
+        import tempfile
+        import math
+        import geopandas as gpd
+        from shapely import affinity, wkb as shapely_wkb
+        from shapely.geometry import MultiPolygon
+        from silrec.components.proposals.models import (
+            ShapefileAttributeConfig,
+            ApplicationType,
+        )
+
+        raw_ids = request.data.get('polygon_ids') or []
+        application_type_id = request.data.get('application_type_id')
+        scale_pct = request.data.get('scale')
+        rotation_deg = request.data.get('rotation')
+        translate_km = request.data.get('translate_km')
+        bearing_deg = request.data.get('bearing')
+
+        if not raw_ids:
+            return Response(
+                {'error': 'polygon_ids is required'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            ids = [int(x) for x in raw_ids]
+        except (TypeError, ValueError):
+            return Response(
+                {'error': 'polygon_ids must be a list of integers'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        polygons = list(
+            Polygon.objects.filter(polygon_id__in=ids).select_related(
+                'compartment', 'sp_code', 'proposal'
+            )
+        )
+        if not polygons:
+            return Response(
+                {'error': 'No polygons found for the given IDs'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        # Attribute configuration — prefer the requested/proposal application type.
+        app_type = None
+        if application_type_id:
+            app_type = ApplicationType.objects.filter(id=application_type_id).first()
+        if app_type is None:
+            for p in polygons:
+                if p.proposal_id and p.proposal and getattr(p.proposal, 'application_type_id', None):
+                    app_type = p.proposal.application_type
+                    break
+        if app_type is not None:
+            configs = list(
+                ShapefileAttributeConfig.objects.filter(application_type=app_type).order_by('order')
+            )
+        else:
+            configs = list(ShapefileAttributeConfig.objects.order_by('application_type', 'order'))
+
+        apply_transform = len(polygons) == 1
+        try:
+            factor = float(scale_pct) / 100.0 if scale_pct is not None else 1.0
+        except (TypeError, ValueError):
+            factor = 1.0
+        try:
+            angle = float(rotation_deg) if rotation_deg is not None else 0.0
+        except (TypeError, ValueError):
+            angle = 0.0
+        try:
+            shift_km = float(translate_km) if translate_km is not None else 0.0
+        except (TypeError, ValueError):
+            shift_km = 0.0
+        try:
+            bearing = float(bearing_deg) if bearing_deg is not None else 0.0
+        except (TypeError, ValueError):
+            bearing = 0.0
+
+        try:
+            rows = []
+            for p in polygons:
+                if p.geom is None:
+                    continue
+                # Convert the Django GEOS geometry to shapely — shapely's
+                # affinity/to_file need shapely objects, and a Django GEOS
+                # MultiPolygon has no `.is_empty` (it uses `.empty`).
+                geom = shapely_wkb.loads(bytes(p.geom.wkb))
+                if geom.geom_type == 'Polygon':
+                    geom = MultiPolygon([geom])
+                if apply_transform:
+                    if factor != 1.0:
+                        geom = affinity.scale(geom, xfact=factor, yfact=factor, origin='centroid')
+                    if angle:
+                        geom = affinity.rotate(geom, angle, origin='centroid')
+                    if shift_km:
+                        # Bearing 0 = north, 90 = east. EPSG:28350 is in metres.
+                        dist_m = shift_km * 1000.0
+                        dx = dist_m * math.sin(math.radians(bearing))
+                        dy = dist_m * math.cos(math.radians(bearing))
+                        geom = affinity.translate(geom, xoff=dx, yoff=dy)
+                rows.append({'geometry': geom, **self._build_attributes(p, configs, geom.area / 10000.0)})
+
+            if not rows:
+                return Response(
+                    {'error': 'No polygons with valid geometry to export'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            gdf = gpd.GeoDataFrame(rows, geometry='geometry', crs=settings.CRS_GDA94)
+
+            export_format = (request.data.get('format') or 'shp').lower()
+
+            if export_format == 'gpkg':
+                # GeoPackage: a single self-contained file — geometry, attributes
+                # AND the CRS (EPSG:28350) are all embedded inside the .gpkg.
+                buffer = io.BytesIO()
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    gpkg_path = os.path.join(tmpdir, 'polygon_export.gpkg')
+                    gdf.to_file(gpkg_path, driver='GPKG')
+                    with open(gpkg_path, 'rb') as fh:
+                        buffer.write(fh.read())
+                buffer.seek(0)
+
+                response = HttpResponse(
+                    buffer, content_type='application/geopackage+sqlite3'
+                )
+                response['Content-Disposition'] = (
+                    'attachment; filename="polygon_export.gpkg"'
+                )
+                return response
+
+            # ESRI Shapefile (.shp/.shx/.dbf/.prj/.cpg) bundled into a .shz zip.
+            buffer = io.BytesIO()
+            with tempfile.TemporaryDirectory() as tmpdir:
+                shp_stem = os.path.join(tmpdir, 'polygon_export')
+                gdf.to_file(shp_stem, driver='ESRI Shapefile')
+                with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+                    for fname in sorted(os.listdir(shp_stem)):
+                        zf.write(os.path.join(shp_stem, fname), fname)
+            buffer.seek(0)
+
+            response = HttpResponse(buffer, content_type='application/zip')
+            response['Content-Disposition'] = 'attachment; filename="polygon_export.shz"'
+            return response
+        except Exception as e:
+            logger.error(f'Shapefile export failed: {e}', exc_info=True)
+            return Response(
+                {'error': f'Shapefile export failed: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+    def _build_attributes(self, polygon, configs, area_ha):
+        ac2p = (
+            AssignChtToPly.objects
+            .filter(polygon_id=polygon.polygon_id, status_current=True)
+            .select_related('cohort')
+            .first()
+        )
+        cohort = ac2p.cohort if ac2p else None
+        comp = polygon.compartment
+
+        attrs = {}
+        # Config-driven attributes (shapefile attribute config).
+        for cfg in configs:
+            value = None
+            if cfg.target_db_field:
+                value = self._resolve_db_field(polygon, cfg.target_db_field)
+            if value is None:
+                value = self._resolve_direct(polygon, cfg.field_name)
+            attrs[cfg.field_name] = value
+
+        # Area reflects the (possibly scaled) geometry, not the stored area_ha.
+        attrs['area'] = area_ha
+
+        # Core polygon attributes so the exported shapefile round-trips the
+        # Feature Details values (Comp No, Objective Code, Species, Target BA,
+        # District, Operation Date, Polygon ID, Name).
+        attrs.update({
+            'compno': comp.compartment if comp else None,
+            'obj_code': (cohort.obj_code.strip() if cohort and cohort.obj_code else None),
+            'species': (cohort.species.strip() if cohort and cohort.species else None),
+            'target_ba_m2ha': (cohort.target_ba_m2ha if cohort and cohort.target_ba_m2ha is not None else 0.0),
+            'district': comp.district if comp else None,
+            'op_date': (cohort.op_date.strftime('%Y-%m-%d') if cohort and cohort.op_date else None),
+            'polygon_id': polygon.polygon_id,
+            'name': polygon.name,
+        })
+
+        return attrs
+
+    def _resolve_db_field(self, polygon, target_db_field):
+        _, model_name, field = _parse_target_db_field(target_db_field)
+        if model_name == 'polygon':
+            return getattr(polygon, field, None)
+        if model_name == 'compartments':
+            return getattr(polygon.compartment, field, None) if polygon.compartment_id else None
+        if model_name == 'operation':
+            return polygon.zfea_id
+        if model_name == 'spatialprecisionlkp':
+            return getattr(polygon.sp_code, field, None) if polygon.sp_code_id else None
+        return None
+
+    def _resolve_direct(self, polygon, field_name):
+        if field_name in ('area', 'area_ha'):
+            return polygon.area_ha
+        if field_name == 'fea_id':
+            return polygon.zfea_id
+        if field_name == 'block_cpt':
+            block = polygon.compartment.block if polygon.compartment_id else ''
+            return f'{block}{polygon.name or ""}' or None
+        if field_name == 'target_ba_':
+            ac2p = (
+                AssignChtToPly.objects
+                .filter(polygon_id=polygon.polygon_id, status_current=True)
+                .select_related('cohort')
+                .first()
+            )
+            val = ac2p.cohort.target_ba_m2ha if ac2p and ac2p.cohort else None
+            # target_ba_ is a mandatory shapefile attribute that the processor
+            # float()-casts, so it must never be None.
+            return val if val is not None else 0.0
+        if field_name in ('block', 'district', 'region', 'supply'):
+            return getattr(polygon.compartment, field_name, None) if polygon.compartment_id else None
+        return getattr(polygon, field_name, None)
+
+
+def _parse_target_db_field(target_db_field):
+    """Split a target_db_field string into (app_label, model_name, field_name)."""
+    parts = (target_db_field or '').split('.')
+    if len(parts) >= 4:
+        return parts[0], parts[2], parts[3]
+    if len(parts) == 3:
+        return parts[0], parts[1], parts[2]
+    if len(parts) == 2:
+        return None, parts[0], parts[1]
+    return None, None, None

@@ -21,6 +21,7 @@ from silrec.components.main import api as main_api
 from silrec.components.proposals import api as proposal_api
 from silrec.components.proposals import history_views as proposal_history_views
 from silrec.components.main.package_status import package_status_view
+from silrec.components.main.sql_query import SqlQueryView, SqlQueryHistoryClearView
 
 from silrec.components.forest_blocks import views as forest_blocks_views
 from silrec.components.forest_blocks import journal_history_views as journal_history_views
@@ -201,6 +202,18 @@ urlpatterns = [
     ),
 
     re_path(
+        r"^api/proposal/(?P<pk>\d+)/shapefile_report/$",
+        proposal_api.ShapefileReportView.as_view(),
+        name="shapefile-report",
+    ),
+
+    re_path(
+        r"^api/export_polygon_shapefile/$",
+        forest_blocks_api.ExportPolygonShapefileView.as_view(),
+        name="export-polygon-shapefile",
+    ),
+
+    re_path(
         r"^api/proposal/(?P<pk>\d+)/delete_shapefile/$",
         proposal_api.DeleteShapefileView.as_view(),
         name="delete-shapefile",
@@ -229,6 +242,9 @@ urlpatterns = [
     re_path(r'^api/bulk-update/export-template/$', forest_blocks_api.BulkUpdateExportTemplateView.as_view(), name='bulk-update-export-template'),
     re_path(r'^api/bulk-update/upload/$', forest_blocks_api.BulkUpdateUploadView.as_view(), name='bulk-update-upload'),
     re_path(r'^api/er-diagram/$', forest_blocks_api.ERDiagramView.as_view(), name='er-diagram'),
+
+    re_path(r'^api/sql-query/history/$', SqlQueryHistoryClearView.as_view(), name='sql-query-history'),
+    re_path(r'^api/sql-query/$', SqlQueryView.as_view(), name='sql-query'),
     re_path(r'^api/history/options/$', forest_blocks_api.HistoryOptionsView.as_view(), name='history-options'),
     re_path(r'^api/history/$', forest_blocks_api.HistoryListView.as_view(), name='history'),
     re_path(r'^api/version-history/(?P<model_name>[a-z]+)/(?P<pk>[^/]+)/diff/$', forest_blocks_api.VersionDiffView.as_view(), name='version-history-diff'),

@@ -208,15 +208,172 @@
                                         </td>
                                     </tr>
                                     <tr>
-                                        <th class="field-label">
-                                            Polygon ID:
-                                        </th>
+                                        <th class="field-label">Polygon ID:</th>
                                         <td class="field-value">
                                             {{ getPolygonId(selectedFeature) }}
                                         </td>
                                     </tr>
                                 </tbody>
                             </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Export Shapefile Dialog -->
+                <div
+                    v-if="showExportShapefile"
+                    class="export-dialog-overlay"
+                    @click="closeExportShapefile"
+                >
+                    <div class="export-dialog" @click.stop>
+                        <div class="popup-header">
+                            <h3>Export Shapefile</h3>
+                            <button
+                                @click="closeExportShapefile"
+                                class="close-btn"
+                            >
+                                ×
+                            </button>
+                        </div>
+                        <div class="export-dialog-body">
+                            <div class="export-scope-option">
+                                <label>
+                                    <input
+                                        type="radio"
+                                        value="filtered"
+                                        v-model="exportScope"
+                                    />
+                                    All filtered polygons ({{
+                                        filteredPolygonIds.length
+                                    }})
+                                </label>
+                            </div>
+                            <div
+                                v-if="highlightedPolygonId !== null"
+                                class="export-scope-option"
+                            >
+                                <label>
+                                    <input
+                                        type="radio"
+                                        value="highlighted"
+                                        v-model="exportScope"
+                                    />
+                                    Highlighted polygon ({{
+                                        highlightedPolygonId
+                                    }})
+                                </label>
+                            </div>
+
+                            <div class="export-format-options">
+                                <div class="export-format-label">Format</div>
+                                <div class="export-scope-option">
+                                    <label>
+                                        <input
+                                            type="radio"
+                                            value="shp"
+                                            v-model="exportFormat"
+                                        />
+                                        ESRI Shapefile (.shz)
+                                    </label>
+                                </div>
+                                <div class="export-scope-option">
+                                    <label>
+                                        <input
+                                            type="radio"
+                                            value="gpkg"
+                                            v-model="exportFormat"
+                                        />
+                                        GeoPackage (.gpkg) — single file, CRS
+                                        embedded
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div
+                                v-if="exportScope === 'highlighted'"
+                                class="export-transform-fields"
+                            >
+                                <div class="export-field">
+                                    <label class="form-label">Scale (%)</label>
+                                    <input
+                                        type="number"
+                                        v-model.number="exportScale"
+                                        class="form-control form-control-sm"
+                                        min="1"
+                                        step="1"
+                                    />
+                                    <small class="text-muted"
+                                        >90 = reduce, 110 = increase, 100 = keep
+                                        same</small
+                                    >
+                                </div>
+                                <div class="export-field">
+                                    <label class="form-label"
+                                        >Rotation (arc degrees)</label
+                                    >
+                                    <input
+                                        type="number"
+                                        v-model.number="exportRotation"
+                                        class="form-control form-control-sm"
+                                        step="1"
+                                    />
+                                    <small class="text-muted"
+                                        >0 = keep same (e.g. 30 = rotate
+                                        30°)</small
+                                    >
+                                </div>
+                                <div class="export-field">
+                                    <label class="form-label"
+                                        >Translate (km)</label
+                                    >
+                                    <input
+                                        type="number"
+                                        v-model.number="exportTranslateKm"
+                                        class="form-control form-control-sm"
+                                        min="0"
+                                        step="0.1"
+                                    />
+                                    <small class="text-muted"
+                                        >0 = no shift (linear distance to
+                                        move)</small
+                                    >
+                                </div>
+                                <div class="export-field">
+                                    <label class="form-label"
+                                        >Bearing (degrees)</label
+                                    >
+                                    <input
+                                        type="number"
+                                        v-model.number="exportBearing"
+                                        class="form-control form-control-sm"
+                                        min="0"
+                                        max="360"
+                                        step="1"
+                                    />
+                                    <small class="text-muted"
+                                        >0 = north, 90 = east (0-360)</small
+                                    >
+                                </div>
+                            </div>
+                        </div>
+                        <div class="export-dialog-footer">
+                            <button
+                                class="btn btn-sm btn-secondary"
+                                @click="closeExportShapefile"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                class="btn btn-sm btn-primary"
+                                @click="doExportShapefile"
+                                :disabled="exportingShapefile"
+                            >
+                                <span
+                                    v-if="exportingShapefile"
+                                    class="spinner-border spinner-border-sm me-1"
+                                ></span>
+                                Export
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -304,6 +461,15 @@
                             >
                                 <i class="bi bi-pencil-square"></i>
                                 Bulk Update ({{ filteredPolygonIds.length }})
+                            </button>
+                            <button
+                                class="btn btn-sm btn-light"
+                                :disabled="!filteredPolygonIds.length"
+                                @click="openExportShapefile"
+                                title="Export the filtered (or highlighted) polygons as an ESRI shapefile"
+                            >
+                                <i class="bi bi-download"></i>
+                                Export Shapefile
                             </button>
                         </div>
                     </div>
@@ -986,6 +1152,16 @@ export default {
             isMaximised: false,
             geometryCollections: [],
             selectedGeometryIndex: null,
+
+            // Shapefile export state
+            showExportShapefile: false,
+            exportScope: 'filtered', // 'filtered' | 'highlighted'
+            exportFormat: 'shp', // 'shp' | 'gpkg'
+            exportScale: 100,
+            exportRotation: 0,
+            exportTranslateKm: 0,
+            exportBearing: 0,
+            exportingShapefile: false,
             highlightStyle: new Style({
                 fill: new Fill({
                     color: 'rgba(255, 255, 0, 0.6)',
@@ -1054,6 +1230,13 @@ export default {
         },
         additionalFields() {
             return this.additionalFieldsConfig || [];
+        },
+        highlightedPolygonId() {
+            if (!this.selectedFeature) return null;
+            const v = this.selectedFeature.get('polygon_id');
+            if (v === undefined || v === null) return null;
+            const n = parseInt(v, 10);
+            return Number.isNaN(n) ? null : n;
         },
         filteredPolygonIds() {
             const ids = (this.filteredPolygons || [])
@@ -1952,6 +2135,80 @@ export default {
             }
             window.open(url, '_blank');
         },
+        openExportShapefile() {
+            this.exportScope =
+                this.highlightedPolygonId !== null ? 'highlighted' : 'filtered';
+            this.exportFormat = 'shp';
+            this.exportScale = 100;
+            this.exportRotation = 0;
+            this.exportTranslateKm = 0;
+            this.exportBearing = 0;
+            this.showExportShapefile = true;
+        },
+        closeExportShapefile() {
+            this.showExportShapefile = false;
+        },
+        async doExportShapefile() {
+            const ids =
+                this.exportScope === 'highlighted' &&
+                this.highlightedPolygonId !== null
+                    ? [this.highlightedPolygonId]
+                    : this.filteredPolygonIds;
+            if (!ids.length) return;
+
+            this.exportingShapefile = true;
+            try {
+                const payload = { polygon_ids: ids, format: this.exportFormat };
+                if (ids.length === 1) {
+                    payload.scale = this.exportScale;
+                    payload.rotation = this.exportRotation;
+                    payload.translate_km = this.exportTranslateKm;
+                    payload.bearing = this.exportBearing;
+                }
+                const csrfToken = helpers.getCookie('csrftoken');
+                const response = await fetch('/api/export_polygon_shapefile/', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': csrfToken,
+                    },
+                    body: JSON.stringify(payload),
+                });
+                if (!response.ok) {
+                    let msg = 'Export failed';
+                    try {
+                        const data = await response.json();
+                        msg = data.error || data.detail || msg;
+                    } catch (e) {
+                        // not JSON
+                    }
+                    throw new Error(msg);
+                }
+                const blob = await response.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download =
+                    this.exportFormat === 'gpkg'
+                        ? 'polygon_export.gpkg'
+                        : 'polygon_export.shz';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.URL.revokeObjectURL(url);
+                this.closeExportShapefile();
+            } catch (error) {
+                console.error('Error exporting shapefile:', error);
+                await swal.fire({
+                    icon: 'error',
+                    title: 'Export Failed',
+                    text: error.message || 'Failed to export shapefile.',
+                    confirmButtonText: 'OK',
+                });
+            } finally {
+                this.exportingShapefile = false;
+            }
+        },
         toggleTable() {
             this.tableVisible = !this.tableVisible;
             if (this.tableVisible) {
@@ -2256,6 +2513,76 @@ export default {
 
 .close-btn:hover {
     color: #333;
+}
+
+.export-dialog-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10001;
+}
+
+.export-dialog {
+    background: white;
+    border-radius: 8px;
+    padding: 16px;
+    width: 420px;
+    max-width: 92vw;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+}
+
+.export-dialog-body {
+    margin-bottom: 12px;
+}
+
+.export-scope-option {
+    margin-bottom: 8px;
+    font-size: 13px;
+}
+
+.export-scope-option label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.export-transform-fields {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid #eee;
+    display: flex;
+    gap: 16px;
+}
+
+.export-field {
+    flex: 1;
+}
+
+.export-field .form-label {
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 2px;
+}
+
+.export-field small {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+}
+
+.export-dialog-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    border-top: 1px solid #eee;
+    padding-top: 12px;
 }
 
 .feature-content {

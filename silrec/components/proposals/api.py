@@ -4469,6 +4469,42 @@ class AreaReconciliationView(APIView):
             )
 
 
+class ShapefileReportView(APIView):
+    """Generate a .docx report of the initial (pre-cut) and final (post-cut)
+    state of the polygon, assign_cht_to_ply and cohort tables for a processed
+    shapefile, with labelled geometry maps."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk=None):
+        try:
+            proposal = Proposal.objects.get(id=pk)
+        except Proposal.DoesNotExist:
+            return Response(
+                {'error': f'Proposal with ID {pk} not found'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            from silrec.utils.shapefile_report import generate_shapefile_report
+            buf = generate_shapefile_report(proposal)
+        except Exception as e:
+            logger.error(f'Error generating shapefile report: {e}', exc_info=True)
+            return Response(
+                {'error': f'Error generating shapefile report: {e}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        )
+        response['Content-Disposition'] = (
+            f'attachment; filename="proposal_{proposal.id}_shapefile_report.docx"'
+        )
+        return response
+
+
 class RevertShapefileProcessingView(APIView):
     """API endpoint for reverting shapefile processing by restoring a pg_dump"""
 

@@ -356,7 +356,7 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('version', models.PositiveIntegerField(help_text='Auto-incremented version number for this template')),
-                ('template_file', models.FileField(help_text='Upload a .docx file with Jinja2/docxtpl tags (e.g. {{ column_name }})', max_length=512, upload_to='report_templates/')),
+                ('template_file', models.FileField(help_text='Upload a .docx file with Jinja2/docform tags (e.g. {{ column_name }})', max_length=512, upload_to='report_templates/')),
                 ('is_current', models.BooleanField(default=True, help_text='Only one template per report can be current at a time')),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL)),

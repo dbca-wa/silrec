@@ -5,7 +5,7 @@ import tempfile
 
 from django.conf import settings
 
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 
 logger = logging.getLogger(__name__)
 

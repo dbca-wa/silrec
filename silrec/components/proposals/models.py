@@ -2176,7 +2176,7 @@ class ReportTemplate(models.Model):
     template_file = models.FileField(
         upload_to='report_templates/',
         max_length=512,
-        help_text="Upload a .docx file with Jinja2/docxtpl tags (e.g. {{ column_name }})"
+        help_text="Upload a .docx file with Jinja2/docform tags (e.g. {{ column_name }})"
     )
     is_current = models.BooleanField(
         default=True,
